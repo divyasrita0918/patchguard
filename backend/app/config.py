@@ -1,0 +1,89 @@
+"""Application configuration loaded from environment variables."""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import List
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """PatchGuard runtime configuration."""
+
+    model_config = SettingsConfigDict(
+        env_file=(".env", "../.env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Application
+    APP_NAME: str = "PatchGuard"
+    APP_VERSION: str = "1.0.0"
+    ENVIRONMENT: str = "development"
+    DEBUG: bool = False
+    FRONTEND_URL: str = "http://localhost:5173"
+    BACKEND_URL: str = "http://localhost:8000"
+
+    # Database
+    DATABASE_URL: str = "sqlite:///./patchguard.db"
+
+    # AI Integrations
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-2.5-flash"
+    ANTHROPIC_API_KEY: str = ""
+    CLAUDE_CLI_PATH: str = "claude"
+
+    # GitHub Integration
+    GITHUB_TOKEN: str = ""
+    GITHUB_WEBHOOK_SECRET: str = ""
+    GITHUB_API_BASE: str = "https://api.github.com"
+
+    # Security & Allowlisting
+    ALLOWED_REPOSITORIES: str = ""  # Comma-separated owner/repo list; empty means allow connected repos
+    ALLOW_DEMO_MODE: bool = True
+    MAX_PATCH_LINES: int = 300
+    MAX_PATCH_FILES: int = 10
+
+    # Docker Sandbox
+    SANDBOX_IMAGE: str = "patchguard-sandbox:latest"
+    SANDBOX_TIMEOUT_SECONDS: int = 90
+    SANDBOX_MEMORY_LIMIT: str = "512m"
+    SANDBOX_CPU_QUOTA: int = 50000  # 50% of 1 CPU
+    SANDBOX_PIDS_LIMIT: int = 128
+    DOCKER_ENABLED: bool = True
+
+    # Timeouts
+    AI_TIMEOUT_SECONDS: int = 60
+    GITHUB_TIMEOUT_SECONDS: int = 30
+
+    # Sample repo path for local demo & testing
+    SAMPLE_REPO_PATH: str = str(Path(__file__).resolve().parents[2] / "sample-repo")
+
+    @property
+    def allowed_repo_list(self) -> List[str]:
+        if not self.ALLOWED_REPOSITORIES.strip():
+            return []
+        return [r.strip().lower() for r in self.ALLOWED_REPOSITORIES.split(",") if r.strip()]
+
+    @property
+    def gemini_configured(self) -> bool:
+        return bool(self.GEMINI_API_KEY and self.GEMINI_API_KEY.strip())
+
+    @property
+    def claude_configured(self) -> bool:
+        return bool(self.ANTHROPIC_API_KEY and self.ANTHROPIC_API_KEY.strip())
+
+    @property
+    def github_configured(self) -> bool:
+        return bool(self.GITHUB_TOKEN and self.GITHUB_TOKEN.strip())
+
+    @property
+    def webhook_secret_configured(self) -> bool:
+        return bool(self.GITHUB_WEBHOOK_SECRET and self.GITHUB_WEBHOOK_SECRET.strip())
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings."""
+    return Settings()
