@@ -53,7 +53,7 @@ jobs:
       - name: Run pip-audit security scan
         run: |
           if [ -f "backend/requirements.txt" ]; then
-            pip-audit -r backend/requirements.txt --progress-spinner off
+            pip-audit --progress-spinner off
           elif [ -f "${{ inputs.requirements-path || 'requirements.txt' }}" ]; then
             pip-audit -r "${{ inputs.requirements-path || 'requirements.txt' }}" --progress-spinner off
           else
