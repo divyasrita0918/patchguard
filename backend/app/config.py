@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "sqlite:///./patchguard.db"
 
     # AI Integrations
+    AI_PROVIDER: str = "auto"  # auto | darkbloom | gemini | claude
+    DARKBLOOM_API_KEY: str = ""
+    DARKBLOOM_BASE_URL: str = "https://api.darkbloom.dev/v1"
+    DARKBLOOM_MODEL: str = "gemma-3-27b-it"
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
     ANTHROPIC_API_KEY: str = ""
@@ -65,6 +69,10 @@ class Settings(BaseSettings):
         if not self.ALLOWED_REPOSITORIES.strip():
             return []
         return [r.strip().lower() for r in self.ALLOWED_REPOSITORIES.split(",") if r.strip()]
+
+    @property
+    def darkbloom_configured(self) -> bool:
+        return bool(self.DARKBLOOM_API_KEY and self.DARKBLOOM_API_KEY.strip())
 
     @property
     def gemini_configured(self) -> bool:

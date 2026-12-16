@@ -172,6 +172,78 @@ def test_gemini_analyzer_mocked_real_api(monkeypatch):
     get_settings.cache_clear()
 
 
+def test_darkbloom_analyzer_and_patcher(monkeypatch):
+    monkeypatch.setenv("DARKBLOOM_API_KEY", "db-test-key")
+    monkeypatch.setenv("AI_PROVIDER", "darkbloom")
+    get_settings.cache_clear()
+
+    diag_response = MagicMock()
+    diag_response.raise_for_status.return_value = None
+    diag_response.json.return_value = {
+        "choices": [
+            {
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "root_cause": "Wrong arithmetic operator",
+                            "error_classification": "TEST_FAILURE",
+                            "affected_files": ["app/calculator.py"],
+                            "explanation": "Used + instead of -.",
+                            "repair_approach": "Replace + with -.",
+                            "confidence": 0.95,
+                            "search_keywords": ["pytest assertion"],
+                        }
+                    )
+                }
+            }
+        ]
+    }
+
+    with patch("app.services.gemini_analyzer.httpx.Client") as mock_client:
+        mock_client.return_value.__enter__.return_value.post.return_value = diag_response
+        diag = analyze_failure_with_gemini(
+            logs="AssertionError: 120.0 == 80.0",
+            repo_full_name="acme/demo",
+            workflow_name="CI",
+            branch="main",
+        )
+        assert diag["mode"] == "darkbloom_api"
+        assert diag["confidence"] == 0.95
+
+    sample_repo = Path(__file__).resolve().parents[3] / "sample-repo"
+    fake_diff = (
+        "--- a/app/calculator.py\n"
+        "+++ b/app/calculator.py\n"
+        "@@ -9,5 +9,5 @@\n"
+        " def calculate_discount(price: float, discount_percent: float) -> float:\n"
+        "     \"\"\"Apply a percentage discount to price.\"\"\"\n"
+        "     if price < 0 or not (0 <= discount_percent <= 100):\n"
+        "         raise ValueError(\"Invalid price or discount percentage\")\n"
+        "-    return round(price + (price * discount_percent / 100), 2)\n"
+        "+    return round(price - (price * discount_percent / 100), 2)\n"
+    )
+    patch_response = MagicMock()
+    patch_response.raise_for_status.return_value = None
+    patch_response.json.return_value = {
+        "choices": [{"message": {"content": fake_diff}}]
+    }
+
+    with patch("app.services.claude_patcher.httpx.Client") as mock_client:
+        mock_client.return_value.__enter__.return_value.post.return_value = patch_response
+        res = generate_patch_with_claude(
+            repo_dir=sample_repo,
+            diagnosis=diag,
+            doc_references=[],
+            logs="AssertionError",
+        )
+        assert res["mode"] == "darkbloom_api_patcher"
+        assert "+    return round(price - (price * discount_percent / 100), 2)" in res["patch_diff"]
+
+    monkeypatch.delenv("DARKBLOOM_API_KEY", raising=False)
+    monkeypatch.delenv("AI_PROVIDER", raising=False)
+    get_settings.cache_clear()
+
+
 def test_patcher_uses_gemini_when_claude_unavailable(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "dummy-gemini-key")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
@@ -207,6 +279,78 @@ def test_patcher_uses_gemini_when_claude_unavailable(monkeypatch):
         assert "+    return round(price - (price * discount_percent / 100), 2)" in res["patch_diff"]
 
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    get_settings.cache_clear()
+
+
+def test_darkbloom_analyzer_and_patcher(monkeypatch):
+    monkeypatch.setenv("DARKBLOOM_API_KEY", "db-test-key")
+    monkeypatch.setenv("AI_PROVIDER", "darkbloom")
+    get_settings.cache_clear()
+
+    diag_response = MagicMock()
+    diag_response.raise_for_status.return_value = None
+    diag_response.json.return_value = {
+        "choices": [
+            {
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "root_cause": "Wrong arithmetic operator",
+                            "error_classification": "TEST_FAILURE",
+                            "affected_files": ["app/calculator.py"],
+                            "explanation": "Used + instead of -.",
+                            "repair_approach": "Replace + with -.",
+                            "confidence": 0.95,
+                            "search_keywords": ["pytest assertion"],
+                        }
+                    )
+                }
+            }
+        ]
+    }
+
+    with patch("app.services.gemini_analyzer.httpx.Client") as mock_client:
+        mock_client.return_value.__enter__.return_value.post.return_value = diag_response
+        diag = analyze_failure_with_gemini(
+            logs="AssertionError: 120.0 == 80.0",
+            repo_full_name="acme/demo",
+            workflow_name="CI",
+            branch="main",
+        )
+        assert diag["mode"] == "darkbloom_api"
+        assert diag["confidence"] == 0.95
+
+    sample_repo = Path(__file__).resolve().parents[3] / "sample-repo"
+    fake_diff = (
+        "--- a/app/calculator.py\n"
+        "+++ b/app/calculator.py\n"
+        "@@ -9,5 +9,5 @@\n"
+        " def calculate_discount(price: float, discount_percent: float) -> float:\n"
+        "     \"\"\"Apply a percentage discount to price.\"\"\"\n"
+        "     if price < 0 or not (0 <= discount_percent <= 100):\n"
+        "         raise ValueError(\"Invalid price or discount percentage\")\n"
+        "-    return round(price + (price * discount_percent / 100), 2)\n"
+        "+    return round(price - (price * discount_percent / 100), 2)\n"
+    )
+    patch_response = MagicMock()
+    patch_response.raise_for_status.return_value = None
+    patch_response.json.return_value = {
+        "choices": [{"message": {"content": fake_diff}}]
+    }
+
+    with patch("app.services.claude_patcher.httpx.Client") as mock_client:
+        mock_client.return_value.__enter__.return_value.post.return_value = patch_response
+        res = generate_patch_with_claude(
+            repo_dir=sample_repo,
+            diagnosis=diag,
+            doc_references=[],
+            logs="AssertionError",
+        )
+        assert res["mode"] == "darkbloom_api_patcher"
+        assert "+    return round(price - (price * discount_percent / 100), 2)" in res["patch_diff"]
+
+    monkeypatch.delenv("DARKBLOOM_API_KEY", raising=False)
+    monkeypatch.delenv("AI_PROVIDER", raising=False)
     get_settings.cache_clear()
 
 

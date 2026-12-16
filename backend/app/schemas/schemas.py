@@ -145,6 +145,7 @@ class SystemStatusResponse(BaseModel):
     app_name: str
     version: str
     environment: str
+    darkbloom_configured: bool
     gemini_configured: bool
     claude_configured: bool
     github_configured: bool

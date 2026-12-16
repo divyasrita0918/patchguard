@@ -91,6 +91,7 @@ export function Layout() {
           <div className="mx-3 mt-4 rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs">
             <div className="mb-2 font-semibold text-slate-300">Integrations</div>
             <div className="space-y-1.5 text-slate-400">
+              <IntegrationRow label="Darkbloom AI" ok={status.darkbloom_configured} />
               <IntegrationRow label="Gemini AI" ok={status.gemini_configured} />
               <IntegrationRow label="Claude Code" ok={status.claude_configured} />
               <IntegrationRow label="GitHub API" ok={status.github_configured} />

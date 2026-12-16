@@ -13,6 +13,7 @@ export interface SystemStatus {
   app_name: string;
   version: string;
   environment: string;
+  darkbloom_configured: boolean;
   gemini_configured: boolean;
   claude_configured: boolean;
   github_configured: boolean;

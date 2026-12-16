@@ -25,14 +25,40 @@ def generate_patch_with_claude(
     """
     Generate a minimal unified diff patch.
     Priority:
-      1. Claude Code CLI (`claude -p`) when ANTHROPIC_API_KEY + CLI are available.
-      2. Google Gemini API (`GEMINI_API_KEY` free tier) when Claude is unavailable.
-      3. Explicit demo adapter when no AI credentials are configured and demo mode is allowed.
+      1. Darkbloom OpenAI-compatible API when DARKBLOOM_API_KEY is configured and AI_PROVIDER is auto/darkbloom.
+      2. Claude Code CLI (`claude -p`) when ANTHROPIC_API_KEY + CLI are available.
+      3. Google Gemini API (`GEMINI_API_KEY`) when configured.
+      4. Explicit demo adapter when no AI credentials are configured and demo mode is allowed.
     """
     settings = get_settings()
+    provider = settings.AI_PROVIDER.lower().strip()
     claude_bin = shutil.which(settings.CLAUDE_CLI_PATH)
 
-    if settings.claude_configured and claude_bin:
+    if settings.darkbloom_configured and provider in ("auto", "darkbloom"):
+        try:
+            diff_text = _invoke_darkbloom_patcher(
+                repo_dir=repo_dir,
+                diagnosis=diagnosis,
+                doc_references=doc_references,
+                logs=logs,
+                api_key=settings.DARKBLOOM_API_KEY,
+                base_url=settings.DARKBLOOM_BASE_URL,
+                model=settings.DARKBLOOM_MODEL,
+                timeout=settings.AI_TIMEOUT_SECONDS,
+            )
+            if diff_text.strip():
+                return {
+                    "mode": "darkbloom_api_patcher",
+                    "model": settings.DARKBLOOM_MODEL,
+                    "patch_diff": diff_text,
+                    "summary": f"Generated minimal unified diff via Darkbloom ({settings.DARKBLOOM_MODEL}).",
+                }
+        except Exception as exc:
+            logger.error("Darkbloom patcher failed: %s", exc)
+            if provider == "darkbloom" and not settings.ALLOW_DEMO_MODE and not is_demo:
+                raise RuntimeError(f"Darkbloom patcher error: {exc}") from exc
+
+    if settings.claude_configured and claude_bin and provider in ("auto", "claude"):
         try:
             diff_text = _invoke_claude_cli(
                 claude_bin=claude_bin,
@@ -116,6 +142,54 @@ def _read_affected_files(repo_dir: Path, affected_files: List[str]) -> str:
             content = target.read_text(encoding="utf-8", errors="replace")[:6000]
             snippets.append(f"=== FILE: {cleaned} ===\n{content}")
     return "\n\n".join(snippets)
+
+
+def _invoke_darkbloom_patcher(
+    repo_dir: Path,
+    diagnosis: Dict[str, Any],
+    doc_references: List[Dict[str, Any]],
+    logs: str,
+    api_key: str,
+    base_url: str,
+    model: str,
+    timeout: int,
+) -> str:
+    """Use Darkbloom OpenAI-compatible API to generate a minimal unified diff."""
+    files_context = _read_affected_files(repo_dir, diagnosis.get("affected_files", []))
+    docs_text = "\n".join(f"- {d.get('title')}: {d.get('url')}" for d in doc_references[:3])
+    prompt = (
+        "You are PatchGuard's automated code repair engine.\n"
+        "Output ONLY a valid unified diff (starting with `--- a/...` and `+++ b/...`) with exact line counts.\n"
+        "Do NOT include markdown fences, prose, or explanations.\n"
+        "Make the smallest possible change in permitted source files only.\n\n"
+        f"Root Cause: {diagnosis.get('root_cause')}\n"
+        f"Repair Approach: {diagnosis.get('repair_approach')}\n"
+        f"Documentation:\n{docs_text}\n\n"
+        f"Repository Files:\n{files_context}\n\n"
+        f"Failure Logs:\n{logs[:4000]}"
+    )
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": "Output only a valid unified diff."},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.1,
+    }
+    with httpx.Client(timeout=timeout) as client:
+        resp = client.post(url, headers=headers, json=payload)
+    resp.raise_for_status()
+    data = resp.json()
+    raw_text = data["choices"][0]["message"]["content"]
+    diff = _strip_code_fences(raw_text)
+    if diff and not diff.endswith("\n"):
+        diff += "\n"
+    return diff
 
 
 def _invoke_gemini_patcher(
