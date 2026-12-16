@@ -281,6 +281,23 @@ def _demo_generate_patch(repo_dir: Path, diagnosis: Dict[str, Any], reason: str)
     calc_path = repo_dir / "app" / "calculator.py"
     if calc_path.exists():
         content = calc_path.read_text(encoding="utf-8")
+        if "return a - b" in content:
+            updated = content.replace("return a - b", "return a + b", 1)
+            diff_lines = list(
+                difflib.unified_diff(
+                    content.splitlines(keepends=True),
+                    updated.splitlines(keepends=True),
+                    fromfile="a/app/calculator.py",
+                    tofile="b/app/calculator.py",
+                    n=3,
+                )
+            )
+            return {
+                "mode": "demo_adapter",
+                "demo_notice": reason,
+                "patch_diff": "".join(diff_lines),
+                "summary": "Generated minimal unified diff fixing `add(a, b)` operator in app/calculator.py.",
+            }
         old_expr = "return round(price + (price * discount_percent / 100), 2)"
         new_expr = "return round(price - (price * discount_percent / 100), 2)"
         if old_expr in content:

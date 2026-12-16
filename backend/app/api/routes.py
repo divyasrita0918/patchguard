@@ -24,6 +24,7 @@ from app.schemas.schemas import (
 )
 from app.services.approval_service import ApprovalError, process_human_decision
 from app.services.docker_validator import is_docker_available
+from app.services.github_client import GitHubAPIError, GitHubClient
 from app.services.pr_creator import PRCreationError, create_pull_request_for_failure
 from app.services.webhook_service import process_workflow_run_webhook, verify_github_signature
 from app.workers.pipeline_worker import run_repair_pipeline
@@ -221,6 +222,97 @@ def delete_repository(repo_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Repository not found.")
     db.delete(repo)
     db.commit()
+
+
+@router.post("/repositories/{repo_id}/scan", response_model=FailureDetailResponse)
+def scan_repository_latest_failure(
+    repo_id: int,
+    background_tasks: BackgroundTasks,
+    run_sync: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
+    """Fetch the latest failed GitHub Actions run for a connected repository and start repair."""
+    repo = db.query(Repository).filter(Repository.id == repo_id).first()
+    if not repo:
+        raise HTTPException(status_code=404, detail="Repository not found.")
+    if not (repo.is_allowed and repo.is_active):
+        raise HTTPException(status_code=403, detail="Repository is not allowlisted or active.")
+
+    client = GitHubClient()
+    if not client.is_configured:
+        raise HTTPException(
+            status_code=400,
+            detail="GITHUB_TOKEN is not configured. Add it to .env to scan live GitHub repositories.",
+        )
+
+    try:
+        failed_runs = client.list_workflow_runs(repo.full_name, status="failure", per_page=5)
+    except GitHubAPIError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    if not failed_runs:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No failed GitHub Actions workflow runs found for '{repo.full_name}'.",
+        )
+
+    latest = failed_runs[0]
+    run_id = str(latest.get("id"))
+    existing = (
+        db.query(WorkflowFailure)
+        .filter(
+            WorkflowFailure.repository_id == repo.id,
+            WorkflowFailure.github_run_id == run_id,
+        )
+        .first()
+    )
+    if existing is not None:
+        return _to_failure_detail(existing)
+
+    head_commit = latest.get("head_commit") or {}
+    failure = WorkflowFailure(
+        repository_id=repo.id,
+        github_run_id=run_id,
+        workflow_name=latest.get("name") or "CI",
+        branch=latest.get("head_branch") or repo.default_branch,
+        commit_sha=latest.get("head_sha") or "0000000",
+        commit_message=head_commit.get("message"),
+        actor=(latest.get("triggering_actor") or {}).get("login"),
+        html_url=latest.get("html_url"),
+        status=JobStatus.RECEIVED,
+        is_demo=False,
+    )
+    db.add(failure)
+    db.flush()
+
+    db.add(
+        ExecutionHistory(
+            failure_id=failure.id,
+            from_status=None,
+            to_status=JobStatus.RECEIVED.value,
+            stage="MANUAL_SCAN",
+            message=f"Fetched latest failed workflow_run #{run_id} for {repo.full_name}.",
+        )
+    )
+    db.add(
+        AuditLog(
+            event_type="MANUAL_REPO_SCAN",
+            actor="user",
+            repository=repo.full_name,
+            failure_id=failure.id,
+            details_json={"run_id": run_id, "branch": failure.branch},
+        )
+    )
+    db.commit()
+    db.refresh(failure)
+
+    if run_sync:
+        run_repair_pipeline(failure.id, db_session=db)
+        db.refresh(failure)
+    else:
+        background_tasks.add_task(run_repair_pipeline, failure.id)
+
+    return _to_failure_detail(failure)
 
 
 @router.post("/webhooks/github")

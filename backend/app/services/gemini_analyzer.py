@@ -169,6 +169,20 @@ def _demo_diagnosis(logs: str, reason: str) -> Dict[str, Any]:
         if match not in affected_files and not match.startswith("/"):
             affected_files.append(match)
 
+    if "test_add" in logs or "assert -1 == 5" in logs:
+        return {
+            "mode": "demo_adapter",
+            "demo_notice": reason,
+            "model": "demo-diagnostic-adapter",
+            "root_cause": "The `add(a, b)` function subtracts `b` from `a` instead of adding them.",
+            "error_classification": "TEST_FAILURE",
+            "affected_files": ["app/calculator.py", "tests/test_calculator.py"],
+            "explanation": "In app/calculator.py, `add(a, b)` returns `a - b` instead of `a + b`, so `add(2, 3)` returns `-1` instead of `5`.",
+            "repair_approach": "Change `return a - b` to `return a + b` in `app/calculator.py`.",
+            "confidence": 0.98,
+            "search_keywords": ["pytest AssertionError", "python arithmetic operators"],
+        }
+
     if "calculate_discount" in logs or "120.0 == 80.0" in logs or "discount" in logs.lower():
         return {
             "mode": "demo_adapter",

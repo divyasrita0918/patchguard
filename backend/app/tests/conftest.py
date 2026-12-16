@@ -8,9 +8,15 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-# Configure test environment before importing app modules
+# Configure isolated test environment before importing app modules
 os.environ["DATABASE_URL"] = "sqlite:///./test_patchguard.db"
 os.environ["GITHUB_WEBHOOK_SECRET"] = "test-webhook-secret-123"
+os.environ["ALLOWED_REPOSITORIES"] = ""
+os.environ["DARKBLOOM_API_KEY"] = ""
+os.environ["GEMINI_API_KEY"] = ""
+os.environ["ANTHROPIC_API_KEY"] = ""
+os.environ["GITHUB_TOKEN"] = ""
+os.environ["AI_PROVIDER"] = "auto"
 os.environ["DOCKER_ENABLED"] = "false"
 os.environ["ALLOW_DEMO_MODE"] = "true"
 

@@ -478,3 +478,37 @@ def test_real_github_pr_creator_with_mocked_client(db_session, monkeypatch):
 
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     get_settings.cache_clear()
+
+
+def test_manual_repository_scan_endpoint(client, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_mockedtoken12345678901234567890")
+    get_settings.cache_clear()
+
+    repo_resp = client.post(
+        "/api/repositories",
+        json={"full_name": "acme/scan-test", "default_branch": "main", "language": "Python"},
+    )
+    assert repo_resp.status_code == 201
+    repo_id = repo_resp.json()["id"]
+
+    with patch("app.api.routes.GitHubClient") as mock_gh_cls, patch("app.api.routes.run_repair_pipeline"):
+        gh = mock_gh_cls.return_value
+        gh.is_configured = True
+        gh.list_workflow_runs.return_value = [
+            {
+                "id": 777888,
+                "name": "CI",
+                "head_branch": "main",
+                "head_sha": "deadbeef1234",
+                "html_url": "https://github.com/acme/scan-test/actions/runs/777888",
+                "head_commit": {"message": "failing commit"},
+            }
+        ]
+
+        scan_resp = client.post(f"/api/repositories/{repo_id}/scan")
+        assert scan_resp.status_code == 200
+        assert scan_resp.json()["github_run_id"] == "777888"
+        assert scan_resp.json()["status"] == JobStatus.RECEIVED.value
+
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    get_settings.cache_clear()

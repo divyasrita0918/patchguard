@@ -1,9 +1,11 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { FolderGit2, Plus, Shield, Trash2 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { FolderGit2, Play, Plus, Shield, Trash2 } from 'lucide-react';
 import { api } from '../services/api';
 import type { Repository } from '../types';
 
 export function RepositoriesPage() {
+  const navigate = useNavigate();
   const [repos, setRepos] = useState<Repository[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -11,6 +13,7 @@ export function RepositoriesPage() {
   const [defaultBranch, setDefaultBranch] = useState('main');
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [scanningId, setScanningId] = useState<number | null>(null);
 
   const loadRepos = async () => {
     setLoading(true);
@@ -66,6 +69,19 @@ export function RepositoriesPage() {
       await loadRepos();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove repository');
+    }
+  };
+
+  const handleScan = async (repo: Repository) => {
+    setScanningId(repo.id);
+    setError(null);
+    try {
+      const failure = await api.scanRepository(repo.id);
+      navigate(`/failures/${failure.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to scan repository');
+    } finally {
+      setScanningId(null);
     }
   };
 
@@ -168,13 +184,24 @@ export function RepositoriesPage() {
                     </button>
                   </td>
                   <td className="px-5 py-3.5 text-right">
-                    <button
-                      onClick={() => handleDelete(repo)}
-                      className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
-                      title="Remove repository"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    <div className="inline-flex items-center gap-2">
+                      <button
+                        onClick={() => handleScan(repo)}
+                        disabled={scanningId === repo.id || !repo.is_allowed}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600/20 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600/30 disabled:opacity-40"
+                        title="Fetch latest failed GitHub Actions run and start repair"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        {scanningId === repo.id ? 'Scanning...' : 'Scan'}
+                      </button>
+                      <button
+                        onClick={() => handleDelete(repo)}
+                        className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+                        title="Remove repository"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}

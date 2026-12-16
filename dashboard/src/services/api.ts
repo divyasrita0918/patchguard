@@ -55,6 +55,8 @@ export const api = {
     }),
   deleteRepository: (id: number) =>
     request<void>(`/repositories/${id}`, { method: 'DELETE' }),
+  scanRepository: (id: number) =>
+    request<FailureDetail>(`/repositories/${id}/scan`, { method: 'POST' }),
 
   listFailures: (params?: { q?: string; status?: string }) => {
     const sp = new URLSearchParams();
