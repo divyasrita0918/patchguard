@@ -1,177 +1,204 @@
-# PatchGuard — End-to-End Project Guide
+# PatchGuard — Detailed End-to-End Project Explanation
 
-> This document explains **what PatchGuard is**, **why it exists**, and **how every single piece works together from start to finish**—written for teammates who are seeing the project for the first time.
-
----
-
-## 1. What Problem Does PatchGuard Solve?
-
-When a developer pushes code to GitHub, **GitHub Actions** runs automated tests (`pytest`) and security checks (`pip-audit`). When a test fails:
-1. A developer has to open GitHub Actions, scroll through long logs, and find the error.
-2. Figure out *why* it failed and *which file* caused it.
-3. Write a fix, run tests locally, and open a Pull Request.
-
-**PatchGuard automates steps 1–3 safely**—and then **waits for a human** to click Approve before opening the Pull Request.
+**PatchGuard** is an AI-powered DevSecOps platform that automatically detects GitHub Actions CI/CD failures, analyzes failure logs, searches official documentation, generates minimal code patches, validates those patches inside an isolated Docker sandbox, and creates GitHub Pull Requests **only after explicit human approval**.
 
 ---
 
-## 2. End-to-End Flow (Concrete Example)
+## 1. Why PatchGuard Exists (Problem & Solution)
 
-Imagine a repository has `app/calculator.py` with a bug (`price + discount` instead of `price - discount`), and a test `tests/test_calculator.py` that fails:
+When a CI/CD pipeline fails on GitHub Actions, developers normally have to:
+1. Open the failed workflow run and read through hundreds of lines of logs.
+2. Identify the root cause, error type, and broken file(s).
+3. Look up documentation and write a fix.
+4. Re-run tests and security scans locally.
+5. Create a branch, commit the fix, and open a Pull Request.
 
-```
-AssertionError: assert 120.0 == 80.0
-```
-
-Here is **exactly** what PatchGuard does from the moment the test fails to the moment a Pull Request appears on GitHub:
-
-### Step 1: Failure Happens on GitHub
-- A developer pushes code to GitHub.
-- GitHub Actions runs `.github/workflows/ci.yml` (`pytest` + `pip-audit`).
-- `pytest` fails with exit code `1`.
-
-### Step 2: GitHub Notifies PatchGuard (Webhook)
-- GitHub sends an HTTP `POST` request (`workflow_run` event) to PatchGuard's backend endpoint: `/api/webhooks/github`.
-- [`webhook_service.py`](backend/app/services/webhook_service.py) checks three things:
-  1. **Signature:** Verifies `X-Hub-Signature-256` using `GITHUB_WEBHOOK_SECRET` (so nobody can spoof fake webhooks).
-  2. **Allowlist:** Checks that the repository is allowed in `repositories` / `ALLOWED_REPOSITORIES`.
-  3. **Deduplication:** Checks the `workflow_failures` SQLite table so the same failed run is never processed twice.
-- A new `WorkflowFailure` row is saved in SQLite with status **`RECEIVED`**.
-- FastAPI immediately returns `200 accepted` and starts the background worker (`run_repair_pipeline` in [`pipeline_worker.py`](backend/app/workers/pipeline_worker.py)).
-
-### Step 3: Log Retrieval & Secret Redaction (`ANALYZING`)
-- The worker updates the job status to **`ANALYZING`**.
-- [`log_retriever.py`](backend/app/services/log_retriever.py) downloads the workflow logs zip from GitHub using [`github_client.py`](backend/app/services/github_client.py) (or runs local `pytest` on `sample-repo/` in Demo Mode).
-- [`security_scanner.py`](backend/app/services/security_scanner.py) scans the logs with regexes (`redact_secrets`) and replaces any GitHub tokens, API keys, Bearer tokens, or private keys with `[REDACTED:...]`.
-
-### Step 4: AI Root-Cause Diagnosis (`ANALYZING`)
-- [`gemini_analyzer.py`](backend/app/services/gemini_analyzer.py) filters out any prompt-injection text inside the untrusted logs and sends them to the configured AI provider:
-  - **Darkbloom AI** (`mode: "darkbloom_api"`), or
-  - **Google Gemini** (`mode: "gemini_api"`), or
-  - **Demo Adapter** (`mode: "demo_adapter"` when no keys are set).
-- The AI returns structured JSON containing:
-  - `root_cause` (what broke)
-  - `error_classification` (`TEST_FAILURE`, `IMPORT_ERROR`, `SYNTAX_ERROR`, etc.)
-  - `affected_files` (e.g., `["app/calculator.py"]`)
-  - `explanation` & `repair_approach`
-  - `confidence` (`0.0` – `1.0`)
-  - `search_keywords`
-
-### Step 5: Official Documentation Lookup (`ANALYZING`)
-- [`documentation_search.py`](backend/app/services/documentation_search.py) uses `error_classification` and `search_keywords` to fetch relevant links from official Python / `pytest` / PyPI documentation.
-- These links are saved in `doc_references_json` and shown in the dashboard.
-
-### Step 6: Minimal Code Patch Generation (`PATCHING`)
-- The worker updates the job status to **`PATCHING`**.
-- [`claude_patcher.py`](backend/app/services/claude_patcher.py) reads the affected source file(s) and sends the diagnosis + docs + logs to:
-  - **Darkbloom AI** (`mode: "darkbloom_api_patcher"`), or
-  - **Claude Code CLI** (`mode: "claude_code_cli"`), or
-  - **Google Gemini** (`mode: "gemini_api_patcher"`), or
-  - **Demo Adapter** (`mode: "demo_adapter"`).
-- Output is a **unified diff** (standard `git diff` format) changing only the minimal lines needed.
-
-### Step 7: Patch Security Validation (`VALIDATING`)
-- The worker updates the job status to **`VALIDATING`**.
-- [`patch_validator.py`](backend/app/services/patch_validator.py) parses the diff with `unidiff` and **rejects** it immediately if:
-  - It tries path traversal (`../`) or absolute paths (`/etc/passwd`).
-  - It touches protected files (`.env`, `.git/`, `.github/workflows/`).
-  - It exceeds size limits (`MAX_PATCH_LINES`, `MAX_PATCH_FILES`).
-  - It introduces dangerous code (`eval(`, `exec(`, `os.system(`, `subprocess(..., shell=True)`, `curl | sh`).
-- If invalid, the job transitions to **`FAILED`**.
-- Otherwise, it also extracts `before` and `after` code blocks for the dashboard's side-by-side comparison view.
-
-### Step 8: Isolated Docker Sandbox Testing (`VALIDATING`)
-- [`docker_validator.py`](backend/app/services/docker_validator.py) creates a temporary directory with two copies of the repository:
-  1. `baseline/` (original failing code)
-  2. `patched/` (with the unified diff applied)
-- It runs `pytest` on both inside a **hardened Docker container** (`sandbox/Dockerfile`):
-  - Non-root user (`1000:1000`)
-  - **No internet access** (`--network=none`)
-  - All Linux capabilities dropped (`--cap-drop=ALL`, `no-new-privileges`)
-  - Memory (`512m`), CPU (`0.5`), PIDs (`128`), and timeout (`90s`) limits
-  - No host Docker socket mounted
-- It compares the results: **baseline failed (`exit_code != 0`) AND patched passed (`exit_code == 0`)**.
-- [`security_scanner.py`](backend/app/services/security_scanner.py) also runs `pip-audit` on `requirements.txt` to ensure no vulnerable dependencies are present.
-- Finally, the temporary directory is deleted.
-
-### Step 9: Human Review in the React Dashboard (`AWAITING_APPROVAL`)
-- The worker updates the job status to **`AWAITING_APPROVAL`**.
-- **PatchGuard NEVER auto-approves or auto-merges.**
-- A developer opens the React dashboard (`http://localhost:5173`) and inspects:
-  1. **Overview Dashboard** — stats & recent failures
-  2. **GitHub Repositories** — connected/allowlisted repos
-  3. **CI/CD Failure History** — search & filter all jobs
-  4. **Failure Details** — redacted logs & step-by-step execution timeline
-  5. **AI Diagnosis** — root cause, confidence, & doc links
-  6. **Proposed Code Changes** — unified diff + Before/After comparison
-  7. **Sandbox Validation** — baseline vs. patched `pytest` output & container controls
-  8. **Security Scan Results** — `pip-audit` + static patch checks + secret redaction count
-  9. **Human Approval** — reviewer enters name, optional comment, clicks **Approve** or **Reject**, and confirms in a modal dialog.
-
-### Step 10: Pull Request Creation (`APPROVED` → `PR_CREATED`)
-- Once the human confirms **Approve**, [`approval_service.py`](backend/app/services/approval_service.py) records the decision in `workflow_failures` and `audit_logs`, setting status to **`APPROVED`**.
-- Clicking **Create GitHub Pull Request** triggers [`pr_creator.py`](backend/app/services/pr_creator.py):
-  1. Creates a new branch on GitHub: `patchguard/fix-<id>-<short_sha>`.
-  2. Commits the validated file changes to that branch.
-  3. Opens a Pull Request targeting the base branch, with the root cause, proposed solution, and sandbox test results in the PR description.
-- Job status becomes **`PR_CREATED`**, and the PR link appears in **Generated Pull Requests**.
+**PatchGuard automates steps 1–4 safely** and presents everything (logs, AI diagnosis, diff, sandbox test comparison, and `pip-audit` results) in a dark-themed React dashboard. A human engineer reviews the evidence and clicks **Approve** before any branch or Pull Request is created.
 
 ---
 
-## 3. System Architecture Diagram
+## 2. High-Level System Architecture
 
-```
-┌─────────────────┐      Webhook (POST)      ┌──────────────────────────────┐
-│  GitHub Actions │ ───────────────────────► │  FastAPI Backend (routes.py) │
-└─────────────────┘                          └──────────────┬───────────────┘
-                                                            │ spawns
-                                                            ▼
-┌───────────────────────────────────────────────────────────────────────────┐
-│                  Background Worker (pipeline_worker.py)                   │
-│                                                                           │
-│  1. log_retriever.py + security_scanner.py (fetch logs + redact secrets)  │
-│  2. gemini_analyzer.py                     (Darkbloom / Gemini diagnosis) │
-│  3. documentation_search.py                (official Python/pytest docs)  │
-│  4. claude_patcher.py                      (Darkbloom / Claude / Gemini)  │
-│  5. patch_validator.py                     (path & danger security rules) │
-│  6. docker_validator.py + pip-audit        (isolated sandbox test run)    │
-└───────────────────────────────────┬───────────────────────────────────────┘
-                                    │ saves state
-                                    ▼
-                        ┌───────────────────────┐
-                        │  SQLite (SQLAlchemy)  │
-                        │  - repositories       │
-                        │  - workflow_failures  │
-                        │  - execution_history  │
-                        │  - audit_logs         │
-                        └───────────┬───────────┘
-                                    │ REST API (/api/*)
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────────┐
-│                 React + TypeScript Dashboard (10 Pages)                   │
-│  Inspect Logs, Diagnosis, Diff, Sandbox, Security ─► Human Approves PR    │
-└───────────────────────────────────┬───────────────────────────────────────┘
-                                    │ POST /api/failures/{id}/pr
-                                    ▼
-                        ┌───────────────────────┐
-                        │     pr_creator.py     │
-                        │  Branch + Commit + PR │
-                        └───────────────────────┘
+```mermaid
+flowchart TD
+    GH["GitHub Repository & Actions"] -->|"POST /api/webhooks/github (HMAC-SHA256)"| API["FastAPI Backend (routes.py)"]
+    API -->|"Dispatches Background Job"| WORKER["Pipeline Worker (pipeline_worker.py)"]
+
+    subgraph Pipeline["Automated Repair Pipeline"]
+        WORKER --> LOGS["Log Retriever & Secret Redaction"]
+        LOGS --> AI_DIAG["AI Root-Cause Analysis (Darkbloom / Gemini)"]
+        AI_DIAG --> DOCS["Official Documentation Search"]
+        DOCS --> PATCH["Minimal Patch Generator (Darkbloom / Claude / Gemini)"]
+        PATCH --> VALIDATE["Patch Security Validator (unidiff + path rules)"]
+        VALIDATE --> SANDBOX["Isolated Docker Sandbox (pytest + pip-audit)"]
+    end
+
+    SANDBOX -->|"Saves Results"| DB[("SQLite + SQLAlchemy")]
+    API <-->|"Reads & Updates"| DB
+    UI["React + TypeScript Dashboard (10 Pages)"] <-->|"REST API (/api/*)"| API
+    UI -->|"Human Clicks Approve + Create PR"| PR["PR Creator (pr_creator.py)"]
+    PR -->|"Creates Branch, Commit & PR"| GH
 ```
 
 ---
 
-## 4. Database Tables (SQLite)
+## 3. End-to-End Sequence Flow
 
-Defined in [`backend/app/models/models.py`](backend/app/models/models.py):
-- **`repositories`**: Connected GitHub repos (`full_name`, `default_branch`, `is_allowed`, `is_active`).
-- **`workflow_failures`**: One row per CI failure; stores logs, diagnosis JSON, doc links, patch diff, before/after snippets, sandbox results, security scan, approval decision, and PR URL.
-- **`execution_history`**: Timeline of every status transition (`RECEIVED` → `ANALYZING` → `PATCHING` → `VALIDATING` → `AWAITING_APPROVAL` → ...).
-- **`audit_logs`**: Security audit trail (webhook rejections, repo connections, approvals, rejections, PR creations).
+This sequence diagram shows every interaction from a failing commit to an opened Pull Request:
+
+```mermaid
+sequenceDiagram
+    actor Dev as Developer
+    participant GH as GitHub Actions
+    participant API as FastAPI Webhook
+    participant Worker as Pipeline Worker
+    participant AI as AI Provider (Darkbloom / Gemini / Claude)
+    participant Sandbox as Docker Sandbox (--network=none)
+    participant UI as React Dashboard
+    actor Reviewer as Human Reviewer
+
+    Dev->>GH: Push code with failing test
+    GH->>GH: Run pytest & pip-audit (fails)
+    GH->>API: POST /api/webhooks/github (workflow_run)
+    API->>API: Verify HMAC-SHA256, allowlist & deduplication
+    API-->>GH: 200 Accepted
+    API->>Worker: Start background repair job (RECEIVED)
+
+    Worker->>GH: Download workflow logs zip
+    Worker->>Worker: Redact secrets & filter prompt injection
+    Worker->>AI: Send sanitized logs for root-cause JSON (ANALYZING)
+    AI-->>Worker: Root cause, classification, affected files, confidence
+    Worker->>Worker: Search official Python / pytest docs
+
+    Worker->>AI: Send diagnosis + source files for minimal diff (PATCHING)
+    AI-->>Worker: Unified diff patch
+
+    Worker->>Worker: Validate diff paths & dangerous patterns (VALIDATING)
+    Worker->>Sandbox: Run baseline pytest vs patched pytest + pip-audit
+    Sandbox-->>Worker: Baseline failed (1) -> Patched passed (0)
+    Worker->>Worker: Set status to AWAITING_APPROVAL
+
+    Reviewer->>UI: Inspect logs, AI diagnosis, diff, sandbox & security
+    Reviewer->>UI: Click Approve Patch + Confirm
+    UI->>API: POST /api/failures/{id}/approval (APPROVED)
+    Reviewer->>UI: Click Create GitHub Pull Request
+    UI->>API: POST /api/failures/{id}/pr
+    API->>GH: Create branch patchguard/fix-*, commit & open PR (PR_CREATED)
+    API-->>UI: Display PR URL
+```
 
 ---
 
-## 5. Why `sample-repo/` Exists
+## 4. Job Lifecycle State Machine
 
-[`sample-repo/`](sample-repo/) is a tiny Python project with an intentional bug in `sample-repo/app/calculator.py` (`calculate_discount` adds instead of subtracts).
-- When you click **Run Sample Repo Demo** in the dashboard, PatchGuard runs `pytest` on `sample-repo/`, sees it fail, diagnoses it, generates the 1-line fix, proves `pytest` passes in the sandbox, and lets you test the full Approval → PR flow **without needing a real GitHub repo**.
+Every tracked failure moves strictly through these states in [`models.py`](backend/app/models/models.py) and [`pipeline_worker.py`](backend/app/workers/pipeline_worker.py):
+
+```mermaid
+stateDiagram-v2
+    [*] --> RECEIVED: Webhook or Demo Trigger
+    RECEIVED --> ANALYZING: Fetch logs, redact secrets, AI diagnosis, docs
+    ANALYZING --> PATCHING: Generate minimal unified diff
+    PATCHING --> VALIDATING: Security diff checks + Docker sandbox
+    VALIDATING --> FAILED: Unsafe patch or pipeline error
+    VALIDATING --> AWAITING_APPROVAL: Validation complete
+    AWAITING_APPROVAL --> APPROVED: Human confirms Approve
+    AWAITING_APPROVAL --> REJECTED: Human confirms Reject
+    APPROVED --> PR_CREATED: Branch + Commit + GitHub PR opened
+```
+
+---
+
+## 5. Detailed Module-by-Module Breakdown
+
+### Backend Core (`backend/app/`)
+| File | Responsibility |
+| :--- | :--- |
+| [`main.py`](backend/app/main.py) | FastAPI app entry point, CORS configuration, and database initialization on startup. |
+| [`config.py`](backend/app/config.py) | Loads environment settings (`.env`) for AI providers, GitHub, Docker limits, and allowlists. |
+| [`database.py`](backend/app/database.py) | SQLite + SQLAlchemy engine, foreign key enforcement, and `get_db` session dependency. |
+| [`api/routes.py`](backend/app/api/routes.py) | All REST endpoints (`/api/health`, `/api/status`, `/api/stats`, `/api/repositories`, `/api/webhooks/github`, `/api/failures`, `/api/failures/{id}/approval`, `/api/failures/{id}/pr`, `/api/prs`, `/api/demo/trigger`). |
+| [`workers/pipeline_worker.py`](backend/app/workers/pipeline_worker.py) | Background orchestrator running log retrieval → AI diagnosis → docs search → patch generation → patch validation → Docker sandbox → security scan. |
+
+### Services (`backend/app/services/`)
+| Service | What It Does |
+| :--- | :--- |
+| [`webhook_service.py`](backend/app/services/webhook_service.py) | Verifies `X-Hub-Signature-256` in constant time, enforces repository allowlisting, deduplicates `github_run_id`, and creates `WorkflowFailure` records. |
+| [`github_client.py`](backend/app/services/github_client.py) | Talks to GitHub REST API v3: fetches repo metadata, downloads workflow log zips, reads files, creates branches, commits file updates, and opens PRs. |
+| [`log_retriever.py`](backend/app/services/log_retriever.py) | Downloads workflow logs from GitHub (or captures local `pytest` output from `sample-repo/` in Demo Mode) and redacts secrets. |
+| [`gemini_analyzer.py`](backend/app/services/gemini_analyzer.py) | Filters prompt-injection phrases from logs and calls **Darkbloom AI** or **Google Gemini** to return structured root-cause JSON (or uses the labeled Demo Adapter if no keys are set). |
+| [`documentation_search.py`](backend/app/services/documentation_search.py) | Retrieves relevant official Python, `pytest`, and PyPI documentation links to support code repair. |
+| [`claude_patcher.py`](backend/app/services/claude_patcher.py) | Generates minimal unified diffs using **Darkbloom AI**, **Claude Code CLI**, or **Google Gemini** (or Demo Adapter). |
+| [`patch_validator.py`](backend/app/services/patch_validator.py) | Parses diffs with `unidiff`; blocks `..` traversal, absolute paths, `.env`/`.github/workflows/` edits, oversized diffs, and dangerous patterns; extracts Before/After code snippets. |
+| [`docker_validator.py`](backend/app/services/docker_validator.py) | Copies the repo into an isolated temp directory, runs baseline `pytest`, applies the diff, runs patched `pytest` + `pip-audit` inside a hardened non-root Docker container (`--network=none`), and cleans up. |
+| [`security_scanner.py`](backend/app/services/security_scanner.py) | Redacts secrets (`ghp_`, `AIza`, `sk-`, `AKIA`, Bearer tokens, private keys), scans diffs for dangerous calls (`eval`, `exec`, `shell=True`, `os.system`), and runs `pip-audit`. |
+| [`approval_service.py`](backend/app/services/approval_service.py) | Requires `confirmed=true` and `AWAITING_APPROVAL` status before recording `APPROVED` or `REJECTED` with reviewer name, comment, and audit log. |
+| [`pr_creator.py`](backend/app/services/pr_creator.py) | Builds a rich PR body (root cause, fix summary, baseline vs. patched exit codes, security scan status), creates branch `patchguard/fix-*`, commits files, and opens a GitHub PR without auto-merging. |
+
+---
+
+## 6. Database Schema (`SQLite`)
+
+```mermaid
+erDiagram
+    REPOSITORIES ||--o{ WORKFLOW_FAILURES : "has many"
+    WORKFLOW_FAILURES ||--o{ EXECUTION_HISTORY : "tracks stages"
+
+    REPOSITORIES {
+        int id PK
+        string full_name UK
+        string default_branch
+        boolean is_allowed
+        boolean is_active
+    }
+
+    WORKFLOW_FAILURES {
+        int id PK
+        int repository_id FK
+        string github_run_id
+        string workflow_name
+        string branch
+        string commit_sha
+        string status
+        text redacted_logs
+        json diagnosis_json
+        text patch_diff
+        json sandbox_result_json
+        json security_scan_json
+        string approval_status
+        string pr_url
+    }
+
+    EXECUTION_HISTORY {
+        int id PK
+        int failure_id FK
+        string from_status
+        string to_status
+        string stage
+        text message
+    }
+
+    AUDIT_LOGS {
+        int id PK
+        string event_type
+        string actor
+        string repository
+        int failure_id
+    }
+```
+
+---
+
+## 7. Frontend Dashboard (`dashboard/src/pages/`)
+
+The React + TypeScript + Tailwind CSS dashboard connects directly to `/api/*` and includes **10 pages**:
+
+1. **Overview Dashboard** (`OverviewPage.tsx`) — Live stats cards, recent failures, and a **Run Sample Repo Demo** button.
+2. **GitHub Repositories** (`RepositoriesPage.tsx`) — Connect repositories, toggle allowlist status, and remove repositories.
+3. **CI/CD Failure History** (`FailureHistoryPage.tsx`) — Search by repo/branch/commit and filter by job status.
+4. **Failure Details** (`FailureDetailPage.tsx`) — Metadata, redacted workflow logs, and step-by-step execution timeline.
+5. **AI Diagnosis** (`DiagnosisPage.tsx`) — Root cause, classification, confidence score, affected files, and documentation links.
+6. **Proposed Code Changes** (`PatchViewerPage.tsx`) — Syntax-highlighted unified diff, patch validator status, and side-by-side Before/After view.
+7. **Sandbox Validation** (`SandboxPage.tsx`) — Baseline vs. patched `pytest` exit codes/logs and Docker isolation controls.
+8. **Security Scan Results** (`SecurityScanPage.tsx`) — `pip-audit` vulnerabilities, static patch security checks, and secret redaction count.
+9. **Human Approval** (`ApprovalPage.tsx`) — Reviewer form, confirmation modal, Approve/Reject actions, and **Create GitHub Pull Request** button.
+10. **Generated Pull Requests** (`PullRequestsPage.tsx`) — List of all created PRs with direct GitHub links.

@@ -160,16 +160,6 @@ All 11 unit & integration tests (webhooks, secret redaction, patch security, Dar
 
 ---
 
-## Teammate Workflow (Zero Merge Conflicts)
-
-To work in parallel without merge conflicts, follow strict file ownership:
-
-- **Teammate 1 (`feat/github-live-integration`)** — Owns `github_client.py`, `webhook_service.py`, `log_retriever.py`, `pr_creator.py`, `.github/workflows/ci.yml`, and `backend/app/tests/test_github_live.py`. Merges to `main` first.
-- **Teammate 2 (`feat/ai-sandbox-live`)** — Owns `gemini_analyzer.py`, `claude_patcher.py`, `docker_validator.py`, `sandbox/Dockerfile`, `docker-compose.yml`, and `backend/app/tests/test_ai_sandbox_live.py`. Rebases onto `main` after Teammate 1 merges (`git fetch origin && git rebase origin/main`).
-- **Never commit `.env`** (it is gitignored).
-
----
-
 ## Built-in Security Controls
 - **Webhook verification:** Constant-time HMAC-SHA256 (`X-Hub-Signature-256`).
 - **Repository allowlist & deduplication:** Blocks unapproved repos and duplicate webhook runs.
