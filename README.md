@@ -1,65 +1,40 @@
-# PatchGuard — AI-Powered CI/CD Failure Detection & Automated Code Repair
+# PatchGuard
 
-PatchGuard is an end-to-end DevSecOps platform that automatically detects GitHub Actions CI/CD pipeline failures, analyzes root causes with **Google Gemini**, retrieves official documentation, generates minimal code patches with **Claude Code CLI**, validates them in an **isolated Docker sandbox** (`pytest` + `pip-audit`), and opens GitHub Pull Requests **only after explicit human approval**.
+**AI-Powered CI/CD Failure Detection & Automated Code Repair**
 
----
-
-## Problem Statement & Why PatchGuard Is Needed
-
-Modern engineering teams spend significant time triaging repetitive CI/CD failures—broken assertions, dependency issues, and regressions. Existing CI tools only report *that* a build failed; developers must still:
-1. Dig through verbose workflow logs.
-2. Identify the root cause and affected files.
-3. Search documentation for fixes.
-4. Write, test, and verify a minimal patch.
-5. Open a pull request.
-
-Existing naive "auto-fix" bots often lack sandboxing, risk prompt injection from untrusted logs, or auto-merge unsafe changes. PatchGuard solves this with a **security-first, human-gated pipeline**.
+PatchGuard watches your GitHub Actions CI/CD pipeline. When a build or `pytest` run fails, PatchGuard automatically reads the logs, diagnoses the root cause with AI, searches official docs, generates a minimal code fix, tests that fix inside an isolated Docker sandbox, and waits for **human approval** before opening a GitHub Pull Request.
 
 ---
 
-## System Architecture & Complete Workflow
+## How It Works (Step by Step)
 
+1. **Failure Detected:** A developer pushes code → GitHub Actions runs `pytest` + `pip-audit` → CI fails → GitHub sends a signed webhook to PatchGuard (`POST /api/webhooks/github`).
+2. **Logs & Secret Redaction:** PatchGuard downloads the workflow logs and automatically strips any tokens/API keys before storing or sending them to AI.
+3. **AI Diagnosis:** Sends the sanitized logs to **Darkbloom AI** (or **Google Gemini**) to identify the root cause, error type, and affected files as structured JSON.
+4. **Docs Lookup:** Fetches relevant official Python / `pytest` documentation links.
+5. **Minimal Patch Generation:** Generates a minimal unified diff (`git diff`) using **Darkbloom AI**, **Claude Code CLI**, or **Gemini**.
+6. **Security & Sandbox Validation:**
+   - Rejects unsafe diffs (path traversal `..`, `.env` or `.github/workflows/` edits, `eval()`, `shell=True`, etc.).
+   - Runs `pytest` (baseline vs. patched) and `pip-audit` inside an isolated non-root Docker container with **no network access** (`--network=none`).
+7. **Human Approval Gate:** Displays the logs, AI diagnosis, before/after diff, and sandbox test results in the React dashboard. Nothing is merged or pushed without explicit human confirmation.
+8. **Pull Request Created:** After approval, PatchGuard creates a `patchguard/fix-*` branch, commits the validated patch, and opens a GitHub PR (never auto-merged).
+
+### Job States
 ```
-GitHub Actions Failure ──► FastAPI Webhook (HMAC-SHA256 + Allowlist + Dedup)
-                                │
-                                ▼
-                        Log Retrieval & Secret Redaction
-                                │
-                                ▼
-                        Gemini AI Root-Cause Analysis (Structured JSON)
-                                │
-                                ▼
-                        Official Documentation Search
-                                │
-                                ▼
-                        Claude Code CLI Minimal Unified Diff
-                                │
-                                ▼
-                        Patch Security Validator (Path Traversal & Danger Checks)
-                                │
-                                ▼
-                        Isolated Docker Sandbox (non-root, --network=none, pytest + pip-audit)
-                                │
-                                ▼
-                        React Dashboard & Human Approval Gate (Explicit Confirmation)
-                                │
-                                ▼
-                        GitHub Pull Request Creation (Never Auto-Merged)
+RECEIVED → ANALYZING → PATCHING → VALIDATING → AWAITING_APPROVAL → APPROVED / REJECTED → PR_CREATED (or FAILED)
 ```
 
-### Job Lifecycle States
-`RECEIVED` → `ANALYZING` → `PATCHING` → `VALIDATING` → `AWAITING_APPROVAL` → `APPROVED` / `REJECTED` → `PR_CREATED` / `FAILED`
-
 ---
 
-## Technologies Used
+## Tech Stack
 
-- **Backend:** Python 3.11+, FastAPI, SQLAlchemy 2.0, SQLite, Pydantic v2, httpx, unidiff
-- **AI Error Analysis:** Google Gemini API (`gemini-2.5-flash`)
-- **AI Code Repair:** Claude Code CLI (`claude -p`)
-- **Frontend:** React 18, TypeScript, Vite, Tailwind CSS, Lucide Icons
-- **Sandbox & Security:** Docker (`--network=none`, non-root, `--cap-drop=ALL`, resource limits), `pip-audit`, HMAC-SHA256 webhook verification, secret redaction
-- **CI/CD:** GitHub Actions (`.github/workflows/ci.yml`)
+| Layer | Technology |
+| :--- | :--- |
+| **Backend** | Python 3.11+, FastAPI, SQLAlchemy, SQLite, `httpx`, `unidiff` |
+| **AI Providers** | **Darkbloom AI** (OpenAI-compatible), **Google Gemini**, or **Claude Code CLI** |
+| **Frontend** | React 18, TypeScript, Vite, Tailwind CSS |
+| **Sandbox & Security** | Docker (`--network=none`, non-root), `pip-audit`, HMAC-SHA256 webhooks |
+| **CI/CD** | GitHub Actions (`.github/workflows/ci.yml`) |
 
 ---
 
@@ -69,146 +44,134 @@ GitHub Actions Failure ──► FastAPI Webhook (HMAC-SHA256 + Allowlist + Dedu
 PatchGuard/
 ├── backend/
 │   ├── app/
-│   │   ├── main.py
-│   │   ├── config.py
-│   │   ├── database.py
-│   │   ├── models/
-│   │   ├── schemas/
-│   │   ├── api/
+│   │   ├── main.py                  # FastAPI entry point
+│   │   ├── config.py                # Environment variables & provider settings
+│   │   ├── database.py              # SQLite + SQLAlchemy setup
+│   │   ├── models/models.py         # DB tables (Repository, WorkflowFailure, AuditLog)
+│   │   ├── schemas/schemas.py       # API request/response schemas
+│   │   ├── api/routes.py            # All REST & webhook endpoints (/api/...)
+│   │   ├── workers/pipeline_worker.py # Background pipeline runner
 │   │   ├── services/
-│   │   │   ├── approval_service.py
-│   │   │   ├── claude_patcher.py
-│   │   │   ├── docker_validator.py
-│   │   │   ├── documentation_search.py
-│   │   │   ├── gemini_analyzer.py
-│   │   │   ├── github_client.py
-│   │   │   ├── log_retriever.py
-│   │   │   ├── patch_validator.py
-│   │   │   ├── pr_creator.py
-│   │   │   ├── security_scanner.py
-│   │   │   └── webhook_service.py
-│   │   ├── workers/
-│   │   │   └── pipeline_worker.py
-│   │   └── tests/
+│   │   │   ├── github_client.py     # GitHub REST API client
+│   │   │   ├── webhook_service.py   # Signature check, allowlist, deduplication
+│   │   │   ├── log_retriever.py     # Downloads logs & redacts secrets
+│   │   │   ├── gemini_analyzer.py   # AI root-cause analysis (Darkbloom / Gemini)
+│   │   │   ├── documentation_search.py # Official docs lookup
+│   │   │   ├── claude_patcher.py    # Minimal diff generator (Darkbloom / Claude / Gemini)
+│   │   │   ├── patch_validator.py   # Diff security & path traversal checks
+│   │   │   ├── docker_validator.py  # Isolated Docker sandbox runner
+│   │   │   ├── security_scanner.py  # pip-audit + static patch checks
+│   │   │   ├── approval_service.py  # Human approval/rejection logic
+│   │   │   └── pr_creator.py        # GitHub branch, commit, and PR creation
+│   │   └── tests/test_patchguard.py # Automated unit & integration tests
 │   ├── requirements.txt
 │   └── Dockerfile
-├── dashboard/
-│   ├── src/
-│   │   ├── components/
-│   │   ├── hooks/
-│   │   ├── pages/
-│   │   ├── services/
-│   │   └── types/
-│   ├── package.json
-│   ├── nginx.conf
-│   └── Dockerfile
-├── sandbox/
-│   └── Dockerfile
-├── sample-repo/
-│   ├── app/calculator.py
-│   ├── tests/test_calculator.py
-│   ├── requirements.txt
-│   └── .github/workflows/ci.yml
-├── .github/workflows/ci.yml
-├── docker-compose.yml
-├── .env.example
-└── README.md
+├── dashboard/                       # React + TypeScript + Tailwind UI (10 pages)
+├── sandbox/Dockerfile               # Hardened non-root Python sandbox image
+├── sample-repo/                     # Sample Python app with an intentional bug for demos
+├── .github/workflows/ci.yml         # CI workflow for PatchGuard & target repos
+├── docker-compose.yml               # Runs backend + dashboard together
+└── .env.example                     # Template for environment variables
 ```
 
 ---
 
-## Installation & Environment Setup
+## Quick Start (Local Development)
 
-### 1. Configure Environment Variables
-```bash
-cp .env.example .env
+### 1. Set Up Environment Variables
+```powershell
+copy .env.example .env
 ```
-Edit `.env` and provide real credentials when running in production:
-- `GEMINI_API_KEY`: From Google AI Studio.
-- `ANTHROPIC_API_KEY`: From Anthropic Console (and install Claude Code CLI: `npm install -g @anthropic-ai/claude-code`).
-- `GITHUB_TOKEN`: Fine-grained PAT with `Contents: Read & Write`, `Pull Requests: Read & Write`, `Actions: Read`.
-- `GITHUB_WEBHOOK_SECRET`: Secret shared with your GitHub repository webhook.
+Edit `.env` depending on how you want to run:
 
-> **Demo Mode:** If API keys are omitted and `ALLOW_DEMO_MODE=true`, PatchGuard clearly displays a `DEMO MODE ACTIVE` banner and uses explicit demo adapters without faking real API calls.
+- **Demo Mode (no API keys needed):**
+  Keep `ALLOW_DEMO_MODE=true`. You can click **Run Sample Repo Demo** in the dashboard to test the full workflow against `sample-repo/`.
+- **Live Mode with Darkbloom (recommended):**
+  ```env
+  AI_PROVIDER=darkbloom
+  DARKBLOOM_API_KEY=your_darkbloom_key
+  DARKBLOOM_BASE_URL=https://api.darkbloom.dev/v1
+  DARKBLOOM_MODEL=gemma-3-27b-it
 
-### 2. Build the Docker Sandbox Image (Recommended)
-```bash
-docker build -t patchguard-sandbox:latest -f sandbox/Dockerfile .
-```
+  GITHUB_TOKEN=your_github_fine_grained_pat
+  GITHUB_WEBHOOK_SECRET=your_random_secret
+  ALLOWED_REPOSITORIES=owner/your-repo
+  ALLOW_DEMO_MODE=false
+  ```
+- **Live Mode with Free Gemini API:**
+  Set `AI_PROVIDER=gemini` and `GEMINI_API_KEY=your_google_ai_studio_key` instead of Darkbloom.
 
-### 3. Run Locally (Development)
-
-**Backend:**
-```bash
+### 2. Start Backend
+```powershell
 cd backend
 python -m venv .venv
-# Windows: .venv\Scripts\activate
-# Linux/macOS: source .venv/bin/activate
+.\.venv\Scripts\activate
 pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
+*(API docs available at `http://localhost:8000/docs`)*
 
-**Frontend Dashboard:**
-```bash
+### 3. Start Frontend Dashboard
+```powershell
 cd dashboard
 npm install
 npm run dev
 ```
 Open `http://localhost:5173`.
 
-### 4. Run with Docker Compose
-```bash
+### 4. Build the Docker Sandbox (For Isolated Test Execution)
+```powershell
+docker build -t patchguard-sandbox:latest -f sandbox/Dockerfile .
+```
+
+### 5. Or Run Everything with Docker Compose
+```powershell
 docker compose up --build -d
 ```
-- Dashboard: `http://localhost:5173`
-- Backend API & Docs: `http://localhost:8000/docs`
 
 ---
 
-## GitHub Actions & Webhook Integration
+## Connecting a Real GitHub Repository
 
-1. Add `.github/workflows/ci.yml` to your Python repository (or reference it as a reusable workflow).
-2. In your GitHub repository **Settings → Webhooks → Add webhook**:
-   - **Payload URL:** `https://<your-patchguard-host>/api/webhooks/github`
-   - **Content type:** `application/json`
-   - **Secret:** Same value as `GITHUB_WEBHOOK_SECRET`
-   - **Events:** Select **Workflow runs** (`workflow_run`).
-3. Connect and allowlist the repository in PatchGuard's **GitHub Repositories** page.
+1. **Create a GitHub Token:** Fine-grained PAT with **Actions (Read)**, **Contents (Read & Write)**, and **Pull requests (Read & Write)** on your target repo.
+2. **Connect in Dashboard:** Open `http://localhost:5173/repositories` → enter `owner/repo` → click **Connect Repository**.
+3. **Add CI Workflow:** Copy `.github/workflows/ci.yml` into your target Python repo.
+4. **Expose Backend & Add Webhook:**
+   - Run `ngrok http 8000` (if running locally).
+   - In your GitHub repo: **Settings → Webhooks → Add webhook**:
+     - **Payload URL:** `https://<your-ngrok-url>/api/webhooks/github`
+     - **Content type:** `application/json`
+     - **Secret:** Same as `GITHUB_WEBHOOK_SECRET` in `.env`
+     - **Events:** Select **Workflow runs** only.
+5. **Test It:** Push a failing `pytest` commit to your target repo, watch PatchGuard analyze and validate the fix, then approve it in **Human Approval** to open a real PR.
 
 ---
 
 ## Running Tests
 
-```bash
+```powershell
 cd backend
+$env:PYTHONPATH="."
 pytest -v
 ```
+All 11 unit & integration tests (webhooks, secret redaction, patch security, Darkbloom/Gemini mocking, sandbox validation, human approval, and PR creation) should pass.
 
 ---
 
-## End-to-End Demonstration
+## Teammate Workflow (Zero Merge Conflicts)
 
-1. Start the backend (`uvicorn app.main:app --port 8000`) and dashboard (`npm run dev`).
-2. Open `http://localhost:5173` and click **Run Sample Repo Demo**.
-3. PatchGuard runs `pytest` on `sample-repo/` (catching the intentional bug in `calculate_discount`), diagnoses it, generates a minimal unified diff, validates the patch in an isolated environment, runs `pip-audit`, and pauses at `AWAITING_APPROVAL`.
-4. Navigate through **Failure Details**, **AI Diagnosis**, **Proposed Code Changes**, **Sandbox Validation**, and **Security Scan Results**.
-5. Go to **Human Approval**, review the diff, click **Approve Patch**, confirm the dialog, and click **Create GitHub Pull Request**.
+To work in parallel without merge conflicts, follow strict file ownership:
 
----
-
-## Security Considerations
-
-- **Webhook Verification:** Constant-time HMAC-SHA256 signature verification (`X-Hub-Signature-256`).
-- **Repository Allowlisting & Deduplication:** Rejects unapproved repositories and duplicate `workflow_run` deliveries.
-- **Prompt Injection Protection:** Untrusted CI logs are sanitized and delimited before AI analysis.
-- **Secret Redaction:** Tokens, API keys, and private keys are redacted from logs prior to storage and UI rendering.
-- **Patch Validation:** Rejects path traversal (`..`), absolute paths, `.env`/`.github/workflows/` edits, and dangerous calls (`eval`, `exec`, `shell=True`).
-- **Docker Isolation:** Non-root user (`1000:1000`), `--network=none`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, memory/CPU/PID limits, execution timeouts, and no Docker socket mount.
-- **Human-in-the-Loop:** Patches are never auto-approved or auto-merged.
+- **Teammate 1 (`feat/github-live-integration`)** — Owns `github_client.py`, `webhook_service.py`, `log_retriever.py`, `pr_creator.py`, `.github/workflows/ci.yml`, and `backend/app/tests/test_github_live.py`. Merges to `main` first.
+- **Teammate 2 (`feat/ai-sandbox-live`)** — Owns `gemini_analyzer.py`, `claude_patcher.py`, `docker_validator.py`, `sandbox/Dockerfile`, `docker-compose.yml`, and `backend/app/tests/test_ai_sandbox_live.py`. Rebases onto `main` after Teammate 1 merges (`git fetch origin && git rebase origin/main`).
+- **Never commit `.env`** (it is gitignored).
 
 ---
 
-## Future Enhancements
-- Multi-language support (Node.js/TypeScript, Go, Rust) via pluggable language runners.
-- GitHub App installation tokens for org-wide fine-grained permissions.
-- Slack / Microsoft Teams interactive approval notifications.
+## Built-in Security Controls
+- **Webhook verification:** Constant-time HMAC-SHA256 (`X-Hub-Signature-256`).
+- **Repository allowlist & deduplication:** Blocks unapproved repos and duplicate webhook runs.
+- **Secret redaction & prompt-injection filtering:** Strips tokens/keys and neutralizes injection text in logs.
+- **Patch validator:** Blocks `..` path traversal, `.env`/`.github/workflows/` edits, `eval()`, `exec()`, and `shell=True`.
+- **Hardened Docker sandbox:** Non-root (`1000:1000`), `--network=none`, `--cap-drop=ALL`, memory/CPU/PID limits, and timeouts.
+- **Human-in-the-loop:** Patches are never auto-approved or auto-merged.
