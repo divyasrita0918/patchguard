@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from app.config import get_settings
 from app.models.models import JobStatus, Repository, WorkflowFailure
+from app.services.claude_patcher import generate_patch_with_claude
 from app.services.docker_validator import validate_patch_in_sandbox
 from app.services.gemini_analyzer import analyze_failure_with_gemini
 from app.services.patch_validator import validate_patch
@@ -166,6 +167,44 @@ def test_gemini_analyzer_mocked_real_api(monkeypatch):
         assert diag["mode"] == "gemini_api"
         assert diag["confidence"] == 0.98
         assert diag["error_classification"] == "TEST_FAILURE"
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    get_settings.cache_clear()
+
+
+def test_patcher_uses_gemini_when_claude_unavailable(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-gemini-key")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    get_settings.cache_clear()
+
+    sample_repo = Path(__file__).resolve().parents[3] / "sample-repo"
+    fake_diff = (
+        "--- a/app/calculator.py\n"
+        "+++ b/app/calculator.py\n"
+        "@@ -9,5 +9,5 @@\n"
+        " def calculate_discount(price: float, discount_percent: float) -> float:\n"
+        "     \"\"\"Apply a percentage discount to price.\"\"\"\n"
+        "     if price < 0 or not (0 <= discount_percent <= 100):\n"
+        "         raise ValueError(\"Invalid price or discount percentage\")\n"
+        "-    return round(price + (price * discount_percent / 100), 2)\n"
+        "+    return round(price - (price * discount_percent / 100), 2)\n"
+    )
+    mock_response = MagicMock()
+    mock_response.raise_for_status.return_value = None
+    mock_response.json.return_value = {
+        "candidates": [{"content": {"parts": [{"text": f"```diff\n{fake_diff}```"}]}}]
+    }
+
+    with patch("app.services.claude_patcher.httpx.Client") as mock_client:
+        mock_client.return_value.__enter__.return_value.post.return_value = mock_response
+        res = generate_patch_with_claude(
+            repo_dir=sample_repo,
+            diagnosis={"root_cause": "Wrong sign", "affected_files": ["app/calculator.py"]},
+            doc_references=[],
+            logs="AssertionError",
+        )
+        assert res["mode"] == "gemini_api_patcher"
+        assert "+    return round(price - (price * discount_percent / 100), 2)" in res["patch_diff"]
 
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     get_settings.cache_clear()

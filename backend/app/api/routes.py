@@ -93,9 +93,8 @@ def health_check():
 def system_status():
     """Return integration readiness and whether demo mode is active."""
     settings = get_settings()
-    demo_active = not (
-        settings.gemini_configured and settings.claude_configured and settings.github_configured
-    )
+    ai_ready = settings.gemini_configured or settings.claude_configured
+    demo_active = not (ai_ready and settings.github_configured)
     return SystemStatusResponse(
         app_name=settings.APP_NAME,
         version=settings.APP_VERSION,

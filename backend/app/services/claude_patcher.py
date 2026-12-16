@@ -1,4 +1,4 @@
-"""Claude Code CLI integration for minimal unified diff patch generation."""
+"""Code patch generation via Claude Code CLI or Gemini API (zero-paid-API fallback)."""
 
 import difflib
 import logging
@@ -7,6 +7,8 @@ import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List
+
+import httpx
 
 from app.config import get_settings
 
@@ -21,8 +23,11 @@ def generate_patch_with_claude(
     is_demo: bool = False,
 ) -> Dict[str, Any]:
     """
-    Generate a minimal unified diff patch using Claude Code CLI (`claude -p`).
-    Falls back to explicit demo adapter only when credentials/CLI are unavailable and demo mode is allowed.
+    Generate a minimal unified diff patch.
+    Priority:
+      1. Claude Code CLI (`claude -p`) when ANTHROPIC_API_KEY + CLI are available.
+      2. Google Gemini API (`GEMINI_API_KEY` free tier) when Claude is unavailable.
+      3. Explicit demo adapter when no AI credentials are configured and demo mode is allowed.
     """
     settings = get_settings()
     claude_bin = shutil.which(settings.CLAUDE_CLI_PATH)
@@ -46,19 +51,115 @@ def generate_patch_with_claude(
                 }
         except Exception as exc:
             logger.error("Claude Code CLI failed: %s", exc)
-            if not settings.ALLOW_DEMO_MODE and not is_demo:
+            if not settings.gemini_configured and not settings.ALLOW_DEMO_MODE and not is_demo:
                 raise RuntimeError(f"Claude Code CLI error: {exc}") from exc
+
+    if settings.gemini_configured:
+        try:
+            diff_text = _invoke_gemini_patcher(
+                repo_dir=repo_dir,
+                diagnosis=diagnosis,
+                doc_references=doc_references,
+                logs=logs,
+                api_key=settings.GEMINI_API_KEY,
+                model=settings.GEMINI_MODEL,
+                timeout=settings.AI_TIMEOUT_SECONDS,
+            )
+            if diff_text.strip():
+                return {
+                    "mode": "gemini_api_patcher",
+                    "model": settings.GEMINI_MODEL,
+                    "patch_diff": diff_text,
+                    "summary": f"Generated minimal unified diff via Gemini ({settings.GEMINI_MODEL}).",
+                }
+        except Exception as exc:
+            logger.error("Gemini patcher failed: %s", exc)
+            if not settings.ALLOW_DEMO_MODE and not is_demo:
+                raise RuntimeError(f"Gemini patcher error: {exc}") from exc
 
     if not settings.ALLOW_DEMO_MODE and not is_demo:
         raise RuntimeError(
-            "Claude Code CLI or ANTHROPIC_API_KEY is not configured and demo mode is disabled."
+            "Neither Claude Code CLI nor GEMINI_API_KEY is configured and demo mode is disabled."
         )
 
     return _demo_generate_patch(
         repo_dir=repo_dir,
         diagnosis=diagnosis,
-        reason="Claude Code CLI / ANTHROPIC_API_KEY not configured; using explicit demo adapter.",
+        reason="No live AI patcher credentials configured; using explicit demo adapter.",
     )
+
+
+def _strip_code_fences(text: str) -> str:
+    output = text.strip()
+    if output.startswith("```"):
+        lines = output.splitlines()
+        if lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        output = "\n".join(lines).strip()
+    return output
+
+
+def _read_affected_files(repo_dir: Path, affected_files: List[str]) -> str:
+    snippets: List[str] = []
+    for rel_path in affected_files[:5]:
+        cleaned = rel_path.replace("\\", "/").lstrip("/")
+        if ".." in cleaned.split("/"):
+            continue
+        target = (repo_dir / cleaned).resolve()
+        try:
+            target.relative_to(repo_dir.resolve())
+        except ValueError:
+            continue
+        if target.is_file():
+            content = target.read_text(encoding="utf-8", errors="replace")[:6000]
+            snippets.append(f"=== FILE: {cleaned} ===\n{content}")
+    return "\n\n".join(snippets)
+
+
+def _invoke_gemini_patcher(
+    repo_dir: Path,
+    diagnosis: Dict[str, Any],
+    doc_references: List[Dict[str, Any]],
+    logs: str,
+    api_key: str,
+    model: str,
+    timeout: int,
+) -> str:
+    """Use Google Gemini API to generate a minimal unified diff from diagnosis and source files."""
+    files_context = _read_affected_files(repo_dir, diagnosis.get("affected_files", []))
+    docs_text = "\n".join(f"- {d.get('title')}: {d.get('url')}" for d in doc_references[:3])
+    prompt = (
+        "You are PatchGuard's automated code repair engine.\n"
+        "Output ONLY a valid unified diff (starting with `--- a/...` and `+++ b/...`) with exact line counts.\n"
+        "Do NOT include markdown fences, prose, or explanations.\n"
+        "Make the smallest possible change in permitted source files only.\n\n"
+        f"Root Cause: {diagnosis.get('root_cause')}\n"
+        f"Repair Approach: {diagnosis.get('repair_approach')}\n"
+        f"Documentation:\n{docs_text}\n\n"
+        f"Repository Files:\n{files_context}\n\n"
+        f"Failure Logs:\n{logs[:4000]}"
+    )
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.1},
+    }
+    with httpx.Client(timeout=timeout) as client:
+        resp = client.post(url, params={"key": api_key}, json=payload)
+    resp.raise_for_status()
+    data = resp.json()
+    raw_text = (
+        data.get("candidates", [{}])[0]
+        .get("content", {})
+        .get("parts", [{}])[0]
+        .get("text", "")
+    )
+    diff = _strip_code_fences(raw_text)
+    if diff and not diff.endswith("\n"):
+        diff += "\n"
+    return diff
 
 
 def _invoke_claude_cli(
@@ -98,16 +199,7 @@ def _invoke_claude_cli(
     if proc.returncode != 0:
         raise RuntimeError(f"Claude CLI exited with {proc.returncode}: {proc.stderr[:400]}")
 
-    output = proc.stdout.strip()
-    # Strip accidental markdown code fences if present
-    if output.startswith("```"):
-        lines = output.splitlines()
-        if lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        output = "\n".join(lines).strip()
-    return output
+    return _strip_code_fences(proc.stdout)
 
 
 def _demo_generate_patch(repo_dir: Path, diagnosis: Dict[str, Any], reason: str) -> Dict[str, Any]:
