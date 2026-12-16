@@ -15,8 +15,12 @@ npm-debug.log*
 
 # Environment & Secrets
 .env
+**/.env
 .env.local
 .env.*.local
+**/.env.local
+**/.env.*.local
+!.env.example
 
 # OS / IDE
 .DS_Store
