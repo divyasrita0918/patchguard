@@ -2,6 +2,8 @@
 
 **AI-Powered CI/CD Failure Detection & Automated Code Repair**
 
+> **New to the project?** Read [`END_TO_END_GUIDE.md`](END_TO_END_GUIDE.md) first for a plain-English, step-by-step explanation of how the entire system works from a failed test to a Pull Request.
+
 PatchGuard watches your GitHub Actions CI/CD pipeline. When a build or `pytest` run fails, PatchGuard automatically reads the logs, diagnoses the root cause with AI, searches official docs, generates a minimal code fix, tests that fix inside an isolated Docker sandbox, and waits for **human approval** before opening a GitHub Pull Request.
 
 ---
