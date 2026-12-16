@@ -1,5 +1,6 @@
 """FastAPI application entry point for PatchGuard."""
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -9,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import router
 from app.config import get_settings
 from app.database import init_db
+from app.workers.pipeline_worker import start_github_poller
 
 logging.basicConfig(
     level=logging.INFO,
@@ -18,9 +20,21 @@ logging.basicConfig(
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Initialize database tables on startup."""
+    """Initialize database tables and start automated GitHub failure poller."""
     init_db()
-    yield
+    settings = get_settings()
+    poller_task = None
+    if settings.AUTO_POLL_ENABLED and settings.github_configured:
+        poller_task = asyncio.create_task(start_github_poller())
+    try:
+        yield
+    finally:
+        if poller_task is not None:
+            poller_task.cancel()
+            try:
+                await poller_task
+            except asyncio.CancelledError:
+                pass
 
 
 def create_app() -> FastAPI:

@@ -13,6 +13,7 @@ export interface SystemStatus {
   app_name: string;
   version: string;
   environment: string;
+  deepseek_configured: boolean;
   darkbloom_configured: boolean;
   gemini_configured: boolean;
   claude_configured: boolean;

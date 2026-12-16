@@ -12,6 +12,9 @@ from sqlalchemy.orm import sessionmaker
 os.environ["DATABASE_URL"] = "sqlite:///./test_patchguard.db"
 os.environ["GITHUB_WEBHOOK_SECRET"] = "test-webhook-secret-123"
 os.environ["ALLOWED_REPOSITORIES"] = ""
+os.environ["API_KEY"] = ""
+os.environ["BASE_URL"] = ""
+os.environ["DEEPSEEK_API_KEY"] = ""
 os.environ["DARKBLOOM_API_KEY"] = ""
 os.environ["GEMINI_API_KEY"] = ""
 os.environ["ANTHROPIC_API_KEY"] = ""
@@ -19,6 +22,7 @@ os.environ["GITHUB_TOKEN"] = ""
 os.environ["AI_PROVIDER"] = "auto"
 os.environ["DOCKER_ENABLED"] = "false"
 os.environ["ALLOW_DEMO_MODE"] = "true"
+os.environ["AUTO_POLL_ENABLED"] = "false"
 
 from app.config import get_settings  # noqa: E402
 from app.database import Base, get_db  # noqa: E402

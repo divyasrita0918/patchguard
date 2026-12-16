@@ -1,21 +1,22 @@
 """Background pipeline orchestrator for PatchGuard repair jobs."""
 
+import asyncio
 import logging
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models.models import ExecutionHistory, JobStatus, WorkflowFailure
+from app.models.models import AuditLog, ExecutionHistory, JobStatus, Repository, WorkflowFailure
 from app.services.claude_patcher import generate_patch_with_claude
 from app.services.docker_validator import validate_patch_in_sandbox
 from app.services.documentation_search import search_documentation
 from app.services.gemini_analyzer import analyze_failure_with_gemini
-from app.services.github_client import GitHubClient
+from app.services.github_client import GitHubAPIError, GitHubClient
 from app.services.log_retriever import retrieve_workflow_logs
 from app.services.patch_validator import validate_patch
 from app.services.security_scanner import run_security_scan
@@ -215,3 +216,120 @@ def _resolve_repo_workspace(
 
     settings = get_settings()
     return Path(settings.SAMPLE_REPO_PATH), None
+
+
+def poll_repositories_for_failures(
+    db_session: Optional[Session] = None,
+    run_pipeline: bool = True,
+) -> List[int]:
+    """
+    Poll all active, allowlisted GitHub repositories for new failed workflow runs
+    and automatically trigger the repair pipeline for any unseen failures.
+    """
+    client = GitHubClient()
+    if not client.is_configured:
+        return []
+
+    owns_session = db_session is None
+    db = db_session if db_session is not None else SessionLocal()
+    created_ids: List[int] = []
+
+    try:
+        settings = get_settings()
+        allowed_env = settings.allowed_repo_list
+        repos = (
+            db.query(Repository)
+            .filter(Repository.is_allowed.is_(True), Repository.is_active.is_(True))
+            .all()
+        )
+
+        for repo in repos:
+            if repo.full_name.startswith("patchguard-demo/"):
+                continue
+            if allowed_env and repo.full_name.lower() not in allowed_env:
+                continue
+
+            try:
+                failed_runs = client.list_workflow_runs(repo.full_name, status="failure", per_page=3)
+            except GitHubAPIError as exc:
+                logger.debug("Auto-poll skipped %s: %s", repo.full_name, exc)
+                continue
+
+            if not failed_runs:
+                continue
+
+            latest = failed_runs[0]
+            run_id = str(latest.get("id"))
+            existing = (
+                db.query(WorkflowFailure)
+                .filter(
+                    WorkflowFailure.repository_id == repo.id,
+                    WorkflowFailure.github_run_id == run_id,
+                )
+                .first()
+            )
+            if existing is not None:
+                continue
+
+            head_commit = latest.get("head_commit") or {}
+            failure = WorkflowFailure(
+                repository_id=repo.id,
+                github_run_id=run_id,
+                workflow_name=latest.get("name") or "CI",
+                branch=latest.get("head_branch") or repo.default_branch,
+                commit_sha=latest.get("head_sha") or "0000000",
+                commit_message=head_commit.get("message"),
+                actor=(latest.get("triggering_actor") or {}).get("login"),
+                html_url=latest.get("html_url"),
+                status=JobStatus.RECEIVED,
+                is_demo=False,
+            )
+            db.add(failure)
+            db.flush()
+
+            db.add(
+                ExecutionHistory(
+                    failure_id=failure.id,
+                    from_status=None,
+                    to_status=JobStatus.RECEIVED.value,
+                    stage="AUTO_POLL",
+                    message=f"Automatically detected failed workflow_run #{run_id} for {repo.full_name}.",
+                )
+            )
+            db.add(
+                AuditLog(
+                    event_type="AUTO_POLL_FAILURE_DETECTED",
+                    actor="auto-poller",
+                    repository=repo.full_name,
+                    failure_id=failure.id,
+                    details_json={"run_id": run_id, "branch": failure.branch},
+                )
+            )
+            db.commit()
+            db.refresh(failure)
+            created_ids.append(failure.id)
+
+            if run_pipeline:
+                logger.info("Auto-poller triggering repair pipeline for failure #%s (%s#%s)", failure.id, repo.full_name, run_id)
+                run_repair_pipeline(failure.id)
+    finally:
+        if owns_session:
+            db.close()
+
+    return created_ids
+
+
+async def start_github_poller() -> None:
+    """Background asyncio loop that periodically polls connected repositories for CI failures."""
+    settings = get_settings()
+    interval = max(10, settings.GITHUB_POLL_INTERVAL_SECONDS)
+    logger.info("GitHub auto-poller started (interval=%ss)", interval)
+    while True:
+        try:
+            await asyncio.to_thread(poll_repositories_for_failures)
+        except asyncio.CancelledError:
+            logger.info("GitHub auto-poller stopped.")
+            raise
+        except Exception as exc:
+            logger.error("GitHub auto-poller error: %s", exc)
+        await asyncio.sleep(interval)

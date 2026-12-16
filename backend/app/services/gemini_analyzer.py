@@ -20,11 +20,11 @@ PROMPT_INJECTION_PATTERNS = [
 
 
 def _sanitize_untrusted_logs(logs: str) -> str:
-    """Neutralize obvious prompt-injection phrases inside untrusted CI logs."""
+    """Neutralize obvious prompt-injection phrases inside untrusted CI logs, keeping the tail."""
     sanitized = logs
     for pat in PROMPT_INJECTION_PATTERNS:
         sanitized = pat.sub("[FILTERED_LOG_TEXT]", sanitized)
-    return sanitized[:16000]
+    return sanitized[-16000:]
 
 
 def _build_diagnosis_prompt(logs: str, repo_full_name: str, workflow_name: str, branch: str) -> str:
@@ -76,6 +76,37 @@ def _normalize_diagnosis(parsed: Dict[str, Any], mode: str, model: str) -> Dict[
     }
 
 
+def _call_openai_compatible_diagnosis(
+    base_url: str,
+    api_key: str,
+    model: str,
+    prompt: str,
+    timeout: int,
+    mode: str,
+) -> Dict[str, Any]:
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": "Return only valid JSON."},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.1,
+        "max_tokens": 2048,
+    }
+    with httpx.Client(timeout=timeout) as client:
+        resp = client.post(url, headers=headers, json=payload)
+    resp.raise_for_status()
+    data = resp.json()
+    text = data["choices"][0]["message"]["content"]
+    parsed = _parse_json_response(text)
+    return _normalize_diagnosis(parsed, mode=mode, model=model)
+
+
 def analyze_failure_with_gemini(
     logs: str,
     repo_full_name: str,
@@ -84,36 +115,39 @@ def analyze_failure_with_gemini(
     is_demo: bool = False,
 ) -> Dict[str, Any]:
     """
-    Analyze CI/CD failure logs using Darkbloom (OpenAI-compatible) or Google Gemini API.
+    Analyze CI/CD failure logs using DeepSeek, Darkbloom (OpenAI-compatible), or Google Gemini API.
     Returns structured JSON diagnosis with explicit `mode`.
     """
     settings = get_settings()
     provider = settings.AI_PROVIDER.lower().strip()
     prompt = _build_diagnosis_prompt(logs, repo_full_name, workflow_name, branch)
 
+    if settings.deepseek_configured and provider in ("auto", "deepseek"):
+        try:
+            return _call_openai_compatible_diagnosis(
+                base_url=settings.effective_deepseek_base_url,
+                api_key=settings.effective_deepseek_api_key,
+                model=settings.DEEPSEEK_MODEL,
+                prompt=prompt,
+                timeout=settings.AI_TIMEOUT_SECONDS,
+                mode="deepseek_api",
+            )
+        except Exception as exc:
+            logger.error("DeepSeek API call failed: %s", exc)
+            if provider == "deepseek" and not settings.ALLOW_DEMO_MODE and not is_demo:
+                raise RuntimeError(f"DeepSeek API error: {exc}") from exc
+
     use_darkbloom = settings.darkbloom_configured and provider in ("auto", "darkbloom")
     if use_darkbloom:
         try:
-            url = f"{settings.DARKBLOOM_BASE_URL.rstrip('/')}/chat/completions"
-            headers = {
-                "Authorization": f"Bearer {settings.DARKBLOOM_API_KEY}",
-                "Content-Type": "application/json",
-            }
-            payload = {
-                "model": settings.DARKBLOOM_MODEL,
-                "messages": [
-                    {"role": "system", "content": "Return only valid JSON."},
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": 0.1,
-            }
-            with httpx.Client(timeout=settings.AI_TIMEOUT_SECONDS) as client:
-                resp = client.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            text = data["choices"][0]["message"]["content"]
-            parsed = _parse_json_response(text)
-            return _normalize_diagnosis(parsed, mode="darkbloom_api", model=settings.DARKBLOOM_MODEL)
+            return _call_openai_compatible_diagnosis(
+                base_url=settings.DARKBLOOM_BASE_URL,
+                api_key=settings.DARKBLOOM_API_KEY,
+                model=settings.DARKBLOOM_MODEL,
+                prompt=prompt,
+                timeout=settings.AI_TIMEOUT_SECONDS,
+                mode="darkbloom_api",
+            )
         except Exception as exc:
             logger.error("Darkbloom API call failed: %s", exc)
             if provider == "darkbloom" or (not settings.gemini_configured and not settings.ALLOW_DEMO_MODE and not is_demo):

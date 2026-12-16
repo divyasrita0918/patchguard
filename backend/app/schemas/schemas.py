@@ -145,6 +145,7 @@ class SystemStatusResponse(BaseModel):
     app_name: str
     version: str
     environment: str
+    deepseek_configured: bool
     darkbloom_configured: bool
     gemini_configured: bool
     claude_configured: bool

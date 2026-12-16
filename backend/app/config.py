@@ -29,10 +29,15 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "sqlite:///./patchguard.db"
 
     # AI Integrations
-    AI_PROVIDER: str = "auto"  # auto | darkbloom | gemini | claude
+    AI_PROVIDER: str = "auto"  # auto | deepseek | darkbloom | gemini | claude
+    API_KEY: str = ""
+    BASE_URL: str = ""
+    DEEPSEEK_API_KEY: str = ""
+    DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
+    DEEPSEEK_MODEL: str = "deepseek-chat"
     DARKBLOOM_API_KEY: str = ""
     DARKBLOOM_BASE_URL: str = "https://api.darkbloom.dev/v1"
-    DARKBLOOM_MODEL: str = "gemma-3-27b-it"
+    DARKBLOOM_MODEL: str = "ternary-bonsai-2-27b"
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
     ANTHROPIC_API_KEY: str = ""
@@ -57,9 +62,11 @@ class Settings(BaseSettings):
     SANDBOX_PIDS_LIMIT: int = 128
     DOCKER_ENABLED: bool = True
 
-    # Timeouts
+    # Timeouts & Auto-Polling
     AI_TIMEOUT_SECONDS: int = 60
     GITHUB_TIMEOUT_SECONDS: int = 30
+    AUTO_POLL_ENABLED: bool = True
+    GITHUB_POLL_INTERVAL_SECONDS: int = 30
 
     # Sample repo path for local demo & testing
     SAMPLE_REPO_PATH: str = str(Path(__file__).resolve().parents[2] / "sample-repo")
@@ -69,6 +76,18 @@ class Settings(BaseSettings):
         if not self.ALLOWED_REPOSITORIES.strip():
             return []
         return [r.strip().lower() for r in self.ALLOWED_REPOSITORIES.split(",") if r.strip()]
+
+    @property
+    def effective_deepseek_api_key(self) -> str:
+        return (self.DEEPSEEK_API_KEY or self.API_KEY).strip()
+
+    @property
+    def effective_deepseek_base_url(self) -> str:
+        return (self.BASE_URL or self.DEEPSEEK_BASE_URL).strip().rstrip("/")
+
+    @property
+    def deepseek_configured(self) -> bool:
+        return bool(self.effective_deepseek_api_key)
 
     @property
     def darkbloom_configured(self) -> bool:

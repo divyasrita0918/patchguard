@@ -34,9 +34,33 @@ def generate_patch_with_claude(
     provider = settings.AI_PROVIDER.lower().strip()
     claude_bin = shutil.which(settings.CLAUDE_CLI_PATH)
 
+    if settings.deepseek_configured and provider in ("auto", "deepseek"):
+        try:
+            diff_text = _invoke_openai_compatible_patcher(
+                repo_dir=repo_dir,
+                diagnosis=diagnosis,
+                doc_references=doc_references,
+                logs=logs,
+                api_key=settings.effective_deepseek_api_key,
+                base_url=settings.effective_deepseek_base_url,
+                model=settings.DEEPSEEK_MODEL,
+                timeout=settings.AI_TIMEOUT_SECONDS,
+            )
+            if diff_text.strip():
+                return {
+                    "mode": "deepseek_api_patcher",
+                    "model": settings.DEEPSEEK_MODEL,
+                    "patch_diff": diff_text,
+                    "summary": f"Generated minimal unified diff via DeepSeek ({settings.DEEPSEEK_MODEL}).",
+                }
+        except Exception as exc:
+            logger.error("DeepSeek patcher failed: %s", exc)
+            if provider == "deepseek" and not settings.ALLOW_DEMO_MODE and not is_demo:
+                raise RuntimeError(f"DeepSeek patcher error: {exc}") from exc
+
     if settings.darkbloom_configured and provider in ("auto", "darkbloom"):
         try:
-            diff_text = _invoke_darkbloom_patcher(
+            diff_text = _invoke_openai_compatible_patcher(
                 repo_dir=repo_dir,
                 diagnosis=diagnosis,
                 doc_references=doc_references,
@@ -144,7 +168,7 @@ def _read_affected_files(repo_dir: Path, affected_files: List[str]) -> str:
     return "\n\n".join(snippets)
 
 
-def _invoke_darkbloom_patcher(
+def _invoke_openai_compatible_patcher(
     repo_dir: Path,
     diagnosis: Dict[str, Any],
     doc_references: List[Dict[str, Any]],
@@ -154,7 +178,7 @@ def _invoke_darkbloom_patcher(
     model: str,
     timeout: int,
 ) -> str:
-    """Use Darkbloom OpenAI-compatible API to generate a minimal unified diff."""
+    """Use an OpenAI-compatible API (DeepSeek / Darkbloom) to generate a minimal unified diff."""
     files_context = _read_affected_files(repo_dir, diagnosis.get("affected_files", []))
     docs_text = "\n".join(f"- {d.get('title')}: {d.get('url')}" for d in doc_references[:3])
     prompt = (
@@ -180,6 +204,7 @@ def _invoke_darkbloom_patcher(
             {"role": "user", "content": prompt},
         ],
         "temperature": 0.1,
+        "max_tokens": 2048,
     }
     with httpx.Client(timeout=timeout) as client:
         resp = client.post(url, headers=headers, json=payload)

@@ -244,6 +244,82 @@ def test_darkbloom_analyzer_and_patcher(monkeypatch):
     get_settings.cache_clear()
 
 
+def test_deepseek_analyzer_and_patcher(monkeypatch):
+    monkeypatch.setenv("API_KEY", "ds-test-key")
+    monkeypatch.setenv("BASE_URL", "https://api.deepseek.com/v1")
+    monkeypatch.setenv("DEEPSEEK_MODEL", "deepseek-chat")
+    monkeypatch.setenv("AI_PROVIDER", "deepseek")
+    get_settings.cache_clear()
+
+    diag_response = MagicMock()
+    diag_response.raise_for_status.return_value = None
+    diag_response.json.return_value = {
+        "choices": [
+            {
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "root_cause": "Wrong arithmetic operator",
+                            "error_classification": "TEST_FAILURE",
+                            "affected_files": ["app/calculator.py"],
+                            "explanation": "Used + instead of -.",
+                            "repair_approach": "Replace + with -.",
+                            "confidence": 0.96,
+                            "search_keywords": ["pytest assertion"],
+                        }
+                    )
+                }
+            }
+        ]
+    }
+
+    with patch("app.services.gemini_analyzer.httpx.Client") as mock_client:
+        mock_client.return_value.__enter__.return_value.post.return_value = diag_response
+        diag = analyze_failure_with_gemini(
+            logs="AssertionError: 120.0 == 80.0",
+            repo_full_name="acme/demo",
+            workflow_name="CI",
+            branch="main",
+        )
+        assert diag["mode"] == "deepseek_api"
+        assert diag["confidence"] == 0.96
+
+    sample_repo = Path(__file__).resolve().parents[3] / "sample-repo"
+    fake_diff = (
+        "--- a/app/calculator.py\n"
+        "+++ b/app/calculator.py\n"
+        "@@ -9,5 +9,5 @@\n"
+        " def calculate_discount(price: float, discount_percent: float) -> float:\n"
+        "     \"\"\"Apply a percentage discount to price.\"\"\"\n"
+        "     if price < 0 or not (0 <= discount_percent <= 100):\n"
+        "         raise ValueError(\"Invalid price or discount percentage\")\n"
+        "-    return round(price + (price * discount_percent / 100), 2)\n"
+        "+    return round(price - (price * discount_percent / 100), 2)\n"
+    )
+    patch_response = MagicMock()
+    patch_response.raise_for_status.return_value = None
+    patch_response.json.return_value = {
+        "choices": [{"message": {"content": fake_diff}}]
+    }
+
+    with patch("app.services.claude_patcher.httpx.Client") as mock_client:
+        mock_client.return_value.__enter__.return_value.post.return_value = patch_response
+        res = generate_patch_with_claude(
+            repo_dir=sample_repo,
+            diagnosis=diag,
+            doc_references=[],
+            logs="AssertionError",
+        )
+        assert res["mode"] == "deepseek_api_patcher"
+        assert "+    return round(price - (price * discount_percent / 100), 2)" in res["patch_diff"]
+
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.delenv("BASE_URL", raising=False)
+    monkeypatch.delenv("DEEPSEEK_MODEL", raising=False)
+    monkeypatch.delenv("AI_PROVIDER", raising=False)
+    get_settings.cache_clear()
+
+
 def test_patcher_uses_gemini_when_claude_unavailable(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "dummy-gemini-key")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
@@ -350,6 +426,82 @@ def test_darkbloom_analyzer_and_patcher(monkeypatch):
         assert "+    return round(price - (price * discount_percent / 100), 2)" in res["patch_diff"]
 
     monkeypatch.delenv("DARKBLOOM_API_KEY", raising=False)
+    monkeypatch.delenv("AI_PROVIDER", raising=False)
+    get_settings.cache_clear()
+
+
+def test_deepseek_analyzer_and_patcher(monkeypatch):
+    monkeypatch.setenv("API_KEY", "ds-test-key")
+    monkeypatch.setenv("BASE_URL", "https://api.deepseek.com/v1")
+    monkeypatch.setenv("DEEPSEEK_MODEL", "deepseek-chat")
+    monkeypatch.setenv("AI_PROVIDER", "deepseek")
+    get_settings.cache_clear()
+
+    diag_response = MagicMock()
+    diag_response.raise_for_status.return_value = None
+    diag_response.json.return_value = {
+        "choices": [
+            {
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "root_cause": "Wrong arithmetic operator",
+                            "error_classification": "TEST_FAILURE",
+                            "affected_files": ["app/calculator.py"],
+                            "explanation": "Used + instead of -.",
+                            "repair_approach": "Replace + with -.",
+                            "confidence": 0.96,
+                            "search_keywords": ["pytest assertion"],
+                        }
+                    )
+                }
+            }
+        ]
+    }
+
+    with patch("app.services.gemini_analyzer.httpx.Client") as mock_client:
+        mock_client.return_value.__enter__.return_value.post.return_value = diag_response
+        diag = analyze_failure_with_gemini(
+            logs="AssertionError: 120.0 == 80.0",
+            repo_full_name="acme/demo",
+            workflow_name="CI",
+            branch="main",
+        )
+        assert diag["mode"] == "deepseek_api"
+        assert diag["confidence"] == 0.96
+
+    sample_repo = Path(__file__).resolve().parents[3] / "sample-repo"
+    fake_diff = (
+        "--- a/app/calculator.py\n"
+        "+++ b/app/calculator.py\n"
+        "@@ -9,5 +9,5 @@\n"
+        " def calculate_discount(price: float, discount_percent: float) -> float:\n"
+        "     \"\"\"Apply a percentage discount to price.\"\"\"\n"
+        "     if price < 0 or not (0 <= discount_percent <= 100):\n"
+        "         raise ValueError(\"Invalid price or discount percentage\")\n"
+        "-    return round(price + (price * discount_percent / 100), 2)\n"
+        "+    return round(price - (price * discount_percent / 100), 2)\n"
+    )
+    patch_response = MagicMock()
+    patch_response.raise_for_status.return_value = None
+    patch_response.json.return_value = {
+        "choices": [{"message": {"content": fake_diff}}]
+    }
+
+    with patch("app.services.claude_patcher.httpx.Client") as mock_client:
+        mock_client.return_value.__enter__.return_value.post.return_value = patch_response
+        res = generate_patch_with_claude(
+            repo_dir=sample_repo,
+            diagnosis=diag,
+            doc_references=[],
+            logs="AssertionError",
+        )
+        assert res["mode"] == "deepseek_api_patcher"
+        assert "+    return round(price - (price * discount_percent / 100), 2)" in res["patch_diff"]
+
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.delenv("BASE_URL", raising=False)
+    monkeypatch.delenv("DEEPSEEK_MODEL", raising=False)
     monkeypatch.delenv("AI_PROVIDER", raising=False)
     get_settings.cache_clear()
 
@@ -480,18 +632,25 @@ def test_real_github_pr_creator_with_mocked_client(db_session, monkeypatch):
     get_settings.cache_clear()
 
 
-def test_manual_repository_scan_endpoint(client, monkeypatch):
+def test_auto_poller_detects_new_failure(db_session, monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "ghp_mockedtoken12345678901234567890")
     get_settings.cache_clear()
 
-    repo_resp = client.post(
-        "/api/repositories",
-        json={"full_name": "acme/scan-test", "default_branch": "main", "language": "Python"},
+    repo = Repository(
+        full_name="acme/auto-poll-test",
+        owner="acme",
+        name="auto-poll-test",
+        default_branch="main",
+        language="Python",
+        is_allowed=True,
+        is_active=True,
     )
-    assert repo_resp.status_code == 201
-    repo_id = repo_resp.json()["id"]
+    db_session.add(repo)
+    db_session.commit()
 
-    with patch("app.api.routes.GitHubClient") as mock_gh_cls, patch("app.api.routes.run_repair_pipeline"):
+    from app.workers.pipeline_worker import poll_repositories_for_failures
+
+    with patch("app.workers.pipeline_worker.GitHubClient") as mock_gh_cls:
         gh = mock_gh_cls.return_value
         gh.is_configured = True
         gh.list_workflow_runs.return_value = [
@@ -500,15 +659,17 @@ def test_manual_repository_scan_endpoint(client, monkeypatch):
                 "name": "CI",
                 "head_branch": "main",
                 "head_sha": "deadbeef1234",
-                "html_url": "https://github.com/acme/scan-test/actions/runs/777888",
+                "html_url": "https://github.com/acme/auto-poll-test/actions/runs/777888",
                 "head_commit": {"message": "failing commit"},
             }
         ]
 
-        scan_resp = client.post(f"/api/repositories/{repo_id}/scan")
-        assert scan_resp.status_code == 200
-        assert scan_resp.json()["github_run_id"] == "777888"
-        assert scan_resp.json()["status"] == JobStatus.RECEIVED.value
+        created_first = poll_repositories_for_failures(db_session=db_session, run_pipeline=False)
+        assert len(created_first) == 1
+
+        # Second poll must deduplicate the same run ID
+        created_second = poll_repositories_for_failures(db_session=db_session, run_pipeline=False)
+        assert created_second == []
 
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     get_settings.cache_clear()

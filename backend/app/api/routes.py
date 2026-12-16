@@ -94,12 +94,18 @@ def health_check():
 def system_status():
     """Return integration readiness and whether demo mode is active."""
     settings = get_settings()
-    ai_ready = settings.darkbloom_configured or settings.gemini_configured or settings.claude_configured
+    ai_ready = (
+        settings.deepseek_configured
+        or settings.darkbloom_configured
+        or settings.gemini_configured
+        or settings.claude_configured
+    )
     demo_active = not (ai_ready and settings.github_configured)
     return SystemStatusResponse(
         app_name=settings.APP_NAME,
         version=settings.APP_VERSION,
         environment=settings.ENVIRONMENT,
+        deepseek_configured=settings.deepseek_configured,
         darkbloom_configured=settings.darkbloom_configured,
         gemini_configured=settings.gemini_configured,
         claude_configured=settings.claude_configured,
