@@ -1,4 +1,37 @@
 services:
+  docker-sandbox:
+    image: docker:29-dind
+    container_name: patchguard-docker-sandbox
+    privileged: true
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    networks:
+      - sandbox
+    volumes:
+      - patchguard_docker:/var/lib/docker
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  sandbox-image:
+    image: docker:29-cli
+    container_name: patchguard-sandbox-image
+    depends_on:
+      docker-sandbox:
+        condition: service_healthy
+    environment:
+      DOCKER_HOST: tcp://docker-sandbox:2375
+    volumes:
+      - ./sandbox:/sandbox:ro
+    networks:
+      - sandbox
+    command: ["build", "--pull", "--tag", "${SANDBOX_IMAGE:-patchguard-sandbox:latest}", "/sandbox"]
+    restart: "no"
+
   backend:
     build:
       context: .
@@ -12,8 +45,15 @@ services:
       DATABASE_URL: sqlite:////app/data/patchguard.db
       FRONTEND_URL: http://localhost:5173
       SAMPLE_REPO_PATH: /app/sample-repo
+      DOCKER_HOST: tcp://docker-sandbox:2375
     volumes:
       - patchguard_db:/app/data
+    networks:
+      - app
+      - sandbox
+    depends_on:
+      sandbox-image:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 20s
@@ -32,8 +72,10 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    networks:
+      - app
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:80/"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/"]
       interval: 20s
       timeout: 5s
       retries: 3
@@ -42,3 +84,8 @@ services:
 
 volumes:
   patchguard_db:
+  patchguard_docker:
+
+networks:
+  app:
+  sandbox:
