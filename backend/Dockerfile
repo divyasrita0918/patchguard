@@ -1,3 +1,5 @@
+FROM docker:29-cli AS docker-cli
+
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -5,6 +7,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
 WORKDIR /app
+
+# The API talks to the dedicated Docker-in-Docker sandbox service in Compose.
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 
 COPY backend/requirements.txt /app/requirements.txt
 RUN pip install --upgrade pip && pip install -r /app/requirements.txt
