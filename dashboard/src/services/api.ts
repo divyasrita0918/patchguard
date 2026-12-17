@@ -64,6 +64,8 @@ export const api = {
     return request<FailureSummary[]>(`/failures${qs ? `?${qs}` : ''}`);
   },
   getFailure: (id: number | string) => request<FailureDetail>(`/failures/${id}`),
+  retryFailure: (id: number) =>
+    request<FailureDetail>(`/failures/${id}/retry`, { method: 'POST' }),
 
   submitApproval: (
     id: number,
