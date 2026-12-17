@@ -140,14 +140,14 @@ def generate_patch_with_claude(
 
 
 def _strip_code_fences(text: str) -> str:
-    output = text.strip()
+    output = text.lstrip().rstrip("\r\n")
     if output.startswith("```"):
         lines = output.splitlines()
         if lines[0].startswith("```"):
             lines = lines[1:]
         if lines and lines[-1].strip() == "```":
             lines = lines[:-1]
-        output = "\n".join(lines).strip()
+        output = "\n".join(lines)
     return output
 
 
@@ -185,7 +185,7 @@ def _invoke_openai_compatible_patcher(
         "You are PatchGuard's automated code repair engine.\n"
         "Output ONLY a valid unified diff (starting with `--- a/...` and `+++ b/...`) with exact line counts.\n"
         "Do NOT include markdown fences, prose, or explanations.\n"
-        "Make the smallest possible change in permitted source files only.\n\n"
+        "Fix all failing tests in the supplied source. Emit each changed file once. Never repeat unchanged code as a removal and addition. Do not edit tests.\n\n"
         f"Root Cause: {diagnosis.get('root_cause')}\n"
         f"Repair Approach: {diagnosis.get('repair_approach')}\n"
         f"Documentation:\n{docs_text}\n\n"
@@ -200,7 +200,7 @@ def _invoke_openai_compatible_patcher(
     payload = {
         "model": model,
         "messages": [
-            {"role": "system", "content": "Output only a valid unified diff."},
+            {"role": "system", "content": "Output only a valid unified diff. Include each file once. Copy context and removed lines exactly from source."},
             {"role": "user", "content": prompt},
         ],
         "temperature": 0.1,
@@ -233,7 +233,7 @@ def _invoke_gemini_patcher(
         "You are PatchGuard's automated code repair engine.\n"
         "Output ONLY a valid unified diff (starting with `--- a/...` and `+++ b/...`) with exact line counts.\n"
         "Do NOT include markdown fences, prose, or explanations.\n"
-        "Make the smallest possible change in permitted source files only.\n\n"
+        "Fix all failing tests in the supplied source. Emit each changed file once. Never repeat unchanged code as a removal and addition. Do not edit tests.\n\n"
         f"Root Cause: {diagnosis.get('root_cause')}\n"
         f"Repair Approach: {diagnosis.get('repair_approach')}\n"
         f"Documentation:\n{docs_text}\n\n"

@@ -1,25 +1,31 @@
 import type { JobStatus } from '../types';
 
+const ACTIVE_STATUSES = new Set<JobStatus>(['RECEIVED', 'ANALYZING', 'PATCHING', 'VALIDATING']);
+
 const STATUS_STYLES: Record<JobStatus, string> = {
-  RECEIVED: 'bg-slate-800 text-slate-300 border-slate-700',
-  ANALYZING: 'bg-sky-950/80 text-sky-300 border-sky-700/60',
-  PATCHING: 'bg-indigo-950/80 text-indigo-300 border-indigo-700/60',
-  VALIDATING: 'bg-amber-950/80 text-amber-300 border-amber-700/60',
-  AWAITING_APPROVAL: 'bg-yellow-950/80 text-yellow-300 border-yellow-600/70',
-  APPROVED: 'bg-emerald-950/80 text-emerald-300 border-emerald-700/60',
-  REJECTED: 'bg-rose-950/80 text-rose-300 border-rose-700/60',
-  PR_CREATED: 'bg-teal-950/80 text-teal-300 border-teal-600/70',
-  FAILED: 'bg-red-950/80 text-red-300 border-red-700/60',
+  RECEIVED: 'bg-slate-100 text-slate-700 border-slate-300',
+  ANALYZING: 'bg-sky-50 text-sky-700 border-sky-200',
+  PATCHING: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  VALIDATING: 'bg-violet-50 text-violet-700 border-violet-200',
+  AWAITING_APPROVAL: 'bg-amber-50 text-amber-800 border-amber-300',
+  APPROVED: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  REJECTED: 'bg-rose-50 text-rose-700 border-rose-200',
+  PR_CREATED: 'bg-teal-50 text-teal-700 border-teal-200',
+  FAILED: 'bg-red-50 text-red-700 border-red-200',
 };
 
 export function StatusBadge({ status }: { status: JobStatus }) {
+  const isActive = ACTIVE_STATUSES.has(status);
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-wide ${
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-wide ${
         STATUS_STYLES[status] || STATUS_STYLES.RECEIVED
       }`}
     >
-      <span className="h-1.5 w-1.5 rounded-full bg-current" />
+      <span
+        className={`h-1.5 w-1.5 rounded-full bg-current ${isActive ? 'animate-pulse' : ''}`}
+        aria-hidden="true"
+      />
       {status.replace(/_/g, ' ')}
     </span>
   );

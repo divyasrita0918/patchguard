@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import {
   Activity,
-  CheckCircle2,
+  ArrowRight,
   Clock,
   FolderGit2,
   GitPullRequest,
-  Play,
   RefreshCw,
 } from 'lucide-react';
 import { StatusBadge } from '../components/StatusBadge';
+import { useSelectedJob } from '../context/SelectedJobContext';
 import { api } from '../services/api';
 import type { DashboardStats, FailureSummary, JobStatus } from '../types';
 
@@ -23,11 +23,10 @@ const ACTIVE_STATUSES: ReadonlySet<JobStatus> = new Set([
 ]);
 
 export function OverviewPage() {
-  const navigate = useNavigate();
+  const { setSelectedJobId } = useSelectedJob();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [recent, setRecent] = useState<FailureSummary[]>([]);
   const [loading, setLoading] = useState(true);
-  const [triggering, setTriggering] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const mountedRef = useRef(false);
@@ -42,7 +41,6 @@ export function OverviewPage() {
   }, []);
 
   const fetchData = useCallback(async (background: boolean) => {
-    // Skip overlapping background ticks if a request is already in flight.
     if (background && activeRequestsRef.current > 0) return;
 
     const seq = ++requestSeqRef.current;
@@ -80,148 +78,183 @@ export function OverviewPage() {
 
   useEffect(() => {
     if (!hasActiveRecent) return;
-
     const intervalId = window.setInterval(() => {
       void fetchData(true);
     }, POLL_INTERVAL_MS);
-
     return () => {
       window.clearInterval(intervalId);
     };
   }, [hasActiveRecent, fetchData]);
 
-  const handleTriggerDemo = async () => {
-    setTriggering(true);
-    setError(null);
-    try {
-      const created = await api.triggerDemo(true);
-      await loadData();
-      navigate(`/failures/${created.id}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to trigger demo pipeline');
-    } finally {
-      setTriggering(false);
-    }
-  };
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-white">Overview Dashboard</h1>
-          <p className="mt-1 text-sm text-slate-400">
-            Real-time CI/CD failure detection, AI diagnosis, sandbox validation, and PR generation.
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">
+            Overview
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Track failed builds, inspect fixes and review pending approvals.
           </p>
         </div>
-        <div className="flex items-center gap-3">
-          <button
-            onClick={loadData}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-sm font-medium text-slate-200 hover:bg-slate-800"
-          >
-            <RefreshCw className="h-4 w-4" />
-            Refresh
-          </button>
-          <button
-            onClick={handleTriggerDemo}
-            disabled={triggering}
-            className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-          >
-            <Play className="h-4 w-4" />
-            {triggering ? 'Running Demo Pipeline...' : 'Run Sample Repo Demo'}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={loadData} disabled={loading}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        >
+          <RefreshCw className={loading ? "h-4 w-4 animate-spin" : "h-4 w-4"} aria-hidden="true" />
+          Refresh
+        </button>
       </div>
 
       {error && (
-        <div className="rounded-lg border border-red-500/40 bg-red-950/40 p-4 text-sm text-red-300">
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-700"
+        >
           {error}
         </div>
       )}
 
       {loading && !stats ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
           {[...Array(4)].map((_, i) => (
-            <div key={i} className="h-28 animate-pulse rounded-xl border border-slate-800 bg-slate-900/60" />
+            <div
+              key={i}
+              className="h-28 animate-pulse rounded-xl border border-slate-200 bg-white"
+            />
           ))}
         </div>
       ) : (
         stats && (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <StatCard
-              title="Connected Repos"
+              to="/repositories"
+              title="Repositories"
               value={stats.total_repositories}
               icon={FolderGit2}
-              accent="text-sky-400"
+              accent="bg-sky-50 text-sky-600"
             />
             <StatCard
-              title="Total Failures"
+              to="/failures"
+              title="Tracked failures"
               value={stats.total_failures}
               icon={Activity}
-              accent="text-indigo-400"
+              accent="bg-indigo-50 text-indigo-600"
             />
             <StatCard
-              title="Awaiting Approval"
+              to="/approval"
+              title="Needs review"
               value={stats.awaiting_approval}
+              highlight={stats.awaiting_approval > 0}
               icon={Clock}
-              accent="text-amber-400"
+              accent="bg-amber-50 text-amber-600"
             />
             <StatCard
-              title="PRs Created"
+              to="/pull-requests"
+              title="PRs created"
               value={stats.prs_created}
               subtitle={`${stats.success_rate}% sandbox pass rate`}
               icon={GitPullRequest}
-              accent="text-emerald-400"
+              accent="bg-emerald-50 text-emerald-600"
             />
           </div>
         )
       )}
 
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60">
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
-          <h2 className="text-base font-semibold text-white">Recent CI/CD Failures</h2>
-          <Link to="/failures" className="text-xs font-medium text-emerald-400 hover:underline">
-            View all history →
+      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-semibold text-slate-900">Recent pipeline runs</h2>
+            {hasActiveRecent && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-700 ring-1 ring-sky-200">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-sky-500" />
+                Live
+              </span>
+            )}
+          </div>
+          <Link
+            to="/failures"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-500 focus-visible:outline-none focus-visible:underline"
+          >
+            All failures <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Link>
         </div>
-        {recent.length === 0 ? (
-          <div className="p-8 text-center text-sm text-slate-400">
-            No CI/CD failures recorded yet. Click{' '}
-            <span className="font-semibold text-emerald-400">Run Sample Repo Demo</span> to execute an
-            end-to-end automated repair job.
+
+        {!stats ? (
+          <p role="status" className="p-10 text-center text-sm text-slate-600">
+            {loading ? 'Loading runs...' : 'Runs unavailable. Use Refresh to try again.'}
+          </p>
+        ) : recent.length === 0 ? (
+          <div className="p-10 text-center text-sm text-slate-500">
+            <FolderGit2 className="mx-auto mb-3 h-7 w-7 text-indigo-500" aria-hidden="true" />
+            <p className="font-semibold text-slate-900">No failures recorded yet</p>
+            {stats.total_repositories ? 'Failed runs will appear here.' : (
+              <Link to="/repositories" className="mt-4 inline-flex rounded-lg bg-indigo-600 px-4 py-2 font-medium text-white hover:bg-indigo-700">
+                Connect a repository
+              </Link>
+            )}
           </div>
         ) : (
-          <div className="divide-y divide-slate-800/70">
+          <div className="divide-y divide-slate-200">
             {recent.map((f) => (
-              <Link
+              <div
                 key={f.id}
-                to={`/failures/${f.id}`}
-                className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 transition-colors hover:bg-slate-800/40"
+                className="flex flex-col gap-3 px-4 sm:px-5 md:flex-row md:items-center md:justify-between py-3.5 transition-colors hover:bg-slate-50"
               >
-                <div className="min-w-0">
+                <Link
+                  to={`/failures/${f.id}`}
+                  onClick={() => setSelectedJobId(f.id)}
+                  className="min-w-0 flex-1 [overflow-wrap:anywhere] hover:text-indigo-600"
+                >
                   <div className="flex items-center gap-2">
-                    <span className="font-medium text-white">{f.repository_name}</span>
+                    <span className="font-mono text-xs text-slate-400">#{f.id}</span>
+                    <span className="truncate font-medium text-slate-900">{f.repository_name}</span>
                     {f.is_demo && (
-                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
                         DEMO
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 text-xs text-slate-400">
-                    #{f.id} · {f.workflow_name} · branch <code className="text-slate-300">{f.branch}</code>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span>{f.workflow_name}</span>
+                    <span aria-hidden="true">·</span>
+                    <code className="text-slate-700">{f.branch}</code>
+                    <span aria-hidden="true">·</span>
+                    <code className="text-slate-600">{f.commit_sha.slice(0, 7)}</code>
                   </div>
-                </div>
-                <div className="flex items-center gap-3">
+                </Link>
+
+                <div className="flex flex-wrap items-center gap-3">
                   {f.sandbox_passed !== null && (
-                    <span className="inline-flex items-center gap-1 text-xs text-slate-300">
-                      <CheckCircle2
-                        className={`h-3.5 w-3.5 ${f.sandbox_passed ? 'text-emerald-400' : 'text-rose-400'}`}
-                      />
-                      Sandbox
+                    <span
+                      className={`text-xs font-medium ${
+                        f.sandbox_passed ? 'text-emerald-600' : 'text-rose-600'
+                      }`}
+                    >
+                      {f.sandbox_passed ? 'Fix Verified' : 'Fix Failed'}
                     </span>
                   )}
                   <StatusBadge status={f.status} />
+                  {f.status === 'AWAITING_APPROVAL' ? (
+                    <Link
+                      to="/approval"
+                      onClick={() => setSelectedJobId(f.id)}
+                      className="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+                    >
+                      Review
+                    </Link>
+                  ) : (
+                    <Link
+                      to={`/failures/${f.id}`}
+                      onClick={() => setSelectedJobId(f.id)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Inspect
+                    </Link>
+                  )}
                 </div>
-              </Link>
+              </div>
             ))}
           </div>
         )}
@@ -231,26 +264,39 @@ export function OverviewPage() {
 }
 
 function StatCard({
+  to,
   title,
   value,
   subtitle,
   icon: Icon,
   accent,
+  highlight = false,
 }: {
+  to: string;
   title: string;
   value: number;
   subtitle?: string;
   icon: typeof Activity;
   accent: string;
+  highlight?: boolean;
 }) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+    <Link
+      to={to}
+      className={`group rounded-xl border p-3 sm:p-5 shadow-sm transition hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+        highlight
+          ? 'border-amber-300 bg-amber-50/70 hover:border-amber-400'
+          : 'border-slate-200 bg-white hover:border-slate-300'
+      }`}
+    >
       <div className="flex items-center justify-between">
-        <span className="text-xs font-medium uppercase tracking-wider text-slate-400">{title}</span>
-        <Icon className={`h-5 w-5 ${accent}`} />
+        <span className="text-sm font-medium text-slate-600">
+          {title}
+        </span>
+        <Icon className={`h-8 w-8 shrink-0 rounded-lg p-1.5 ${accent}`} aria-hidden="true" />
       </div>
-      <div className="mt-3 text-3xl font-bold text-white">{value}</div>
-      {subtitle && <div className="mt-1 text-xs text-slate-400">{subtitle}</div>}
-    </div>
+      <div className="mt-2.5 text-3xl font-bold tabular-nums text-slate-900">{value}</div>
+      {subtitle && <div className="mt-1 text-xs text-slate-500">{subtitle}</div>}
+    </Link>
   );
 }

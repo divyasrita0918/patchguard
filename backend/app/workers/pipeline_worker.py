@@ -18,7 +18,7 @@ from app.services.documentation_search import search_documentation
 from app.services.gemini_analyzer import analyze_failure_with_gemini
 from app.services.github_client import GitHubAPIError, GitHubClient
 from app.services.log_retriever import retrieve_workflow_logs
-from app.services.patch_validator import validate_patch
+from app.services.patch_preparation import prepare_patch
 from app.services.security_scanner import run_security_scan
 
 logger = logging.getLogger(__name__)
@@ -107,8 +107,8 @@ def run_repair_pipeline(failure_id: int, db_session: Optional[Session] = None) -
 
         repo_dir, temp_workspace = _resolve_repo_workspace(
             repo_full_name=repo.full_name,
-            branch=failure.branch,
-            local_path=repo.local_path or settings.SAMPLE_REPO_PATH,
+            branch=failure.commit_sha if failure.commit_sha and failure.commit_sha.strip("0") else failure.branch,
+            local_path=repo.local_path,
             affected_files=diagnosis.get("affected_files", []),
             is_demo=failure.is_demo,
         )
@@ -117,7 +117,7 @@ def run_repair_pipeline(failure_id: int, db_session: Optional[Session] = None) -
             repo_dir=repo_dir,
             diagnosis=diagnosis,
             doc_references=docs,
-            logs=logs,
+            logs=logs[-4000:],
             is_demo=failure.is_demo,
         )
         failure.patch_diff = patch_result.get("patch_diff", "")
@@ -132,7 +132,22 @@ def run_repair_pipeline(failure_id: int, db_session: Optional[Session] = None) -
             "Validating unified diff security rules and running isolated sandbox tests.",
         )
 
-        patch_val = validate_patch(failure.patch_diff or "", repo_dir=repo_dir)
+        def prepare_with_retry(raw):
+            candidate, report = prepare_patch(raw, repo_dir)
+            errors = report["errors"]
+            if errors and all(e.startswith(("Invalid unified diff format", "Source mismatch", "Patch diff is empty")) for e in errors):
+                feedback = "; ".join(errors)[:600]
+                _transition(db, failure, JobStatus.VALIDATING, "PATCH_FORMAT_RETRY",
+                            f"Regenerating patch once after validation failed. {feedback}")
+                regenerated = generate_patch_with_claude(
+                    repo_dir=repo_dir, diagnosis=diagnosis, doc_references=docs,
+                    logs=f"Previous patch rejected. {feedback}\nUse each file once. Match the supplied source exactly.\n{logs[-3000:]}",
+                    is_demo=failure.is_demo,
+                )
+                return prepare_patch(regenerated.get("patch_diff", ""), repo_dir)
+            return candidate, report
+
+        failure.patch_diff, patch_val = prepare_with_retry(failure.patch_diff or "")
         failure.patch_validation_json = patch_val
         failure.before_after_json = patch_val.get("before_after", [])
 
@@ -154,10 +169,9 @@ def run_repair_pipeline(failure_id: int, db_session: Optional[Session] = None) -
         if not sandbox_res.get("passed"):
             sandbox_err = (sandbox_res.get("patched") or {}).get("output", "")
             retry_logs = (
-                f"{logs}\n\n"
                 f"=== PREVIOUS PATCH FAILED SANDBOX PYTEST ===\n"
-                f"Previous Patch:\n{failure.patch_diff}\n\n"
-                f"Sandbox Output:\n{sandbox_err[-4000:]}"
+                f"Sandbox Output:\n{sandbox_err[-2400:]}\n"
+                f"Previous Patch:\n{failure.patch_diff[:1400]}"
             )
             db.add(
                 ExecutionHistory(
@@ -178,7 +192,7 @@ def run_repair_pipeline(failure_id: int, db_session: Optional[Session] = None) -
                 is_demo=failure.is_demo,
             )
             retry_diff = retry_patch.get("patch_diff", "")
-            retry_val = validate_patch(retry_diff, repo_dir=repo_dir)
+            retry_diff, retry_val = prepare_with_retry(retry_diff)
             if retry_val.get("valid"):
                 retry_sandbox = validate_patch_in_sandbox(repo_dir, retry_diff)
                 failure.patch_diff = retry_diff
@@ -237,22 +251,25 @@ def _resolve_repo_workspace(
     if local_path and Path(local_path).exists():
         return Path(local_path), None
 
+    if is_demo:
+        return Path(get_settings().SAMPLE_REPO_PATH), None
     client = GitHubClient()
-    if not is_demo and client.is_configured and affected_files:
-        tmp = Path(tempfile.mkdtemp(prefix="pg_repo_"))
-        for rel_path in affected_files[:10]:
-            try:
-                info = client.get_file_content(repo_full_name, rel_path, ref=branch)
-                target = (tmp / rel_path).resolve()
-                target.relative_to(tmp.resolve())
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(info["content"], encoding="utf-8")
-            except Exception as exc:
-                logger.warning("Could not fetch %s from GitHub: %s", rel_path, exc)
-        return tmp, tmp
-
-    settings = get_settings()
-    return Path(settings.SAMPLE_REPO_PATH), None
+    if not client.is_configured or not affected_files:
+        raise ValueError("Cannot load repository source. Check GitHub access and diagnosed files.")
+    tmp = Path(tempfile.mkdtemp(prefix="pg_repo_"))
+    for rel_path in affected_files[:10]:
+        try:
+            info = client.get_file_content(repo_full_name, rel_path, ref=branch)
+            target = (tmp / rel_path).resolve()
+            target.relative_to(tmp.resolve())
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(info["content"], encoding="utf-8")
+        except Exception as exc:
+            logger.warning("Could not fetch %s from GitHub: %s", rel_path, exc)
+    if not any(path.is_file() for path in tmp.rglob("*")):
+        shutil.rmtree(tmp)
+        raise ValueError("No source files could be loaded from GitHub for the failed run.")
+    return tmp, tmp
 
 
 def poll_repositories_for_failures(

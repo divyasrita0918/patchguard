@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSelectedJob } from '../context/SelectedJobContext';
 import { api } from '../services/api';
 import type { FailureDetail, FailureSummary, JobStatus } from '../types';
 
@@ -134,4 +135,36 @@ export function useFailureDetail(id?: string | number) {
   );
 
   return { failure, setFailure, loading, error, reload };
+}
+
+export function useInspectedFailure(routeId?: string, preferAwaitingApproval = false) {
+  const { selectedJobId, setSelectedJobId } = useSelectedJob();
+  const { failures, reload: reloadList } = useFailures();
+
+  useEffect(() => {
+    if (routeId) {
+      const parsed = Number(routeId);
+      if (!Number.isNaN(parsed) && parsed !== selectedJobId) {
+        setSelectedJobId(parsed);
+      }
+      return;
+    }
+    if (!selectedJobId && failures.length > 0) {
+      const preferred = preferAwaitingApproval
+        ? failures.find((f) => f.status === 'AWAITING_APPROVAL')
+        : undefined;
+      setSelectedJobId((preferred || failures[0]).id);
+    }
+  }, [routeId, selectedJobId, setSelectedJobId, failures, preferAwaitingApproval]);
+
+  const activeId = routeId ? Number(routeId) : selectedJobId;
+  const detail = useFailureDetail(activeId ?? undefined);
+
+  return {
+    failures,
+    selectedId: activeId,
+    setSelectedId: setSelectedJobId,
+    reloadList,
+    ...detail,
+  };
 }

@@ -1,86 +1,105 @@
-import { useEffect, useState } from 'react';
 import { BookOpen, Bot, ExternalLink } from 'lucide-react';
-import { FailurePicker } from '../components/FailurePicker';
-import { useFailureDetail, useFailures } from '../hooks/useFailures';
+import { InspectorHeader } from '../components/InspectorHeader';
+import { useInspectedFailure } from '../hooks/useFailures';
 
 export function DiagnosisPage() {
-  const { failures } = useFailures();
-  const [selectedId, setSelectedId] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (!selectedId && failures.length > 0) setSelectedId(failures[0].id);
-  }, [failures, selectedId]);
-
-  const { failure, loading } = useFailureDetail(selectedId ?? undefined);
+  const { failures, selectedId, setSelectedId, failure, loading } = useInspectedFailure();
   const diag = failure?.diagnosis_json;
+  const confidencePct = Math.round((diag?.confidence || 0) * 100);
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-white">AI Diagnosis (Gemini)</h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Structured root-cause analysis, error classification, and official documentation references.
-        </p>
-      </div>
+      <InspectorHeader
+        title="AI Diagnosis"
+        subtitle="Structured root-cause classification, failure explanation, and official documentation links."
+        failures={failures}
+        selectedId={selectedId}
+        onSelect={setSelectedId}
+        failure={failure}
+      />
 
-      <FailurePicker failures={failures} selectedId={selectedId} onSelect={setSelectedId} />
-
-      {loading ? (
-        <div className="text-sm text-slate-400">Loading AI diagnosis...</div>
+      {loading && !failure ? (
+        <div className="text-sm text-slate-500">Loading AI diagnosis...</div>
       ) : !diag ? (
-        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center text-sm text-slate-400">
-          No diagnosis available yet. Trigger a demo or wait for the pipeline to complete.
+        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500 shadow-sm">
+          No diagnosis available yet. Wait for the pipeline to complete or select another failure.
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {diag.mode === 'demo_adapter' && (
-            <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-3.5 text-xs text-amber-300">
-              <strong>Demo Adapter Notice:</strong> {diag.demo_notice || 'Running without GEMINI_API_KEY.'}
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-800">
+              <strong>Demo Adapter:</strong> {diag.demo_notice || 'Running in demo mode.'}
             </div>
           )}
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-              <div className="text-xs text-slate-400">Error Classification</div>
-              <div className="mt-1 text-lg font-bold text-sky-300">{diag.error_classification}</div>
-            </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-              <div className="text-xs text-slate-400">Confidence Score</div>
-              <div className="mt-1 text-lg font-bold text-emerald-400">
-                {Math.round((diag.confidence || 0) * 100)}%
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="text-xs font-medium uppercase tracking-wider text-slate-500">
+                Classification
+              </div>
+              <div className="mt-1.5 text-lg font-bold text-indigo-700">
+                {diag.error_classification}
               </div>
             </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-              <div className="text-xs text-slate-400">Analysis Engine</div>
-              <div className="mt-1 text-sm font-semibold text-slate-200">{diag.model || diag.mode}</div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-slate-500">
+                <span>Confidence</span>
+                <span className="font-mono font-semibold text-indigo-600">{confidencePct}%</span>
+              </div>
+              <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-indigo-600 to-sky-500 transition-all"
+                  style={{ width: `${confidencePct}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="text-xs font-medium uppercase tracking-wider text-slate-500">
+                AI Model
+              </div>
+              <div className="mt-1.5 truncate font-mono text-sm font-semibold text-slate-800">
+                {diag.model || diag.mode}
+              </div>
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-            <div className="flex items-center gap-2 text-base font-semibold text-white">
-              <Bot className="h-5 w-5 text-sky-400" />
-              Root Cause &amp; Explanation
+          <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <Bot className="h-4 w-4 text-indigo-600" aria-hidden="true" />
+              Root Cause Analysis
             </div>
             <div>
-              <div className="text-xs font-semibold uppercase text-slate-400">Root Cause</div>
-              <p className="mt-1 text-sm text-slate-100">{diag.root_cause}</p>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Root Cause
+              </div>
+              <p className="mt-1 text-sm leading-relaxed text-slate-900">{diag.root_cause}</p>
             </div>
             <div>
-              <div className="text-xs font-semibold uppercase text-slate-400">Why It Failed</div>
-              <p className="mt-1 text-sm text-slate-300">{diag.explanation}</p>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Why It Failed
+              </div>
+              <p className="mt-1 text-sm leading-relaxed text-slate-700">{diag.explanation}</p>
             </div>
             <div>
-              <div className="text-xs font-semibold uppercase text-slate-400">Suggested Repair Approach</div>
-              <p className="mt-1 text-sm text-emerald-300">{diag.repair_approach}</p>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Suggested Repair Approach
+              </div>
+              <p className="mt-1 text-sm leading-relaxed font-medium text-emerald-700">
+                {diag.repair_approach}
+              </p>
             </div>
             {diag.affected_files && diag.affected_files.length > 0 && (
               <div>
-                <div className="text-xs font-semibold uppercase text-slate-400">Affected Files</div>
-                <div className="mt-1.5 flex flex-wrap gap-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Affected Files
+                </div>
+                <div className="mt-2 flex flex-wrap gap-2">
                   {diag.affected_files.map((file) => (
                     <code
                       key={file}
-                      className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200"
+                      className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-800"
                     >
                       {file}
                     </code>
@@ -90,28 +109,32 @@ export function DiagnosisPage() {
             )}
           </div>
 
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-            <div className="mb-3 flex items-center gap-2 text-base font-semibold text-white">
-              <BookOpen className="h-5 w-5 text-indigo-400" />
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <BookOpen className="h-4 w-4 text-sky-600" aria-hidden="true" />
               Documentation References
             </div>
-            <div className="space-y-3">
-              {(failure?.doc_references_json || []).map((doc, idx) => (
-                <a
-                  key={idx}
-                  href={doc.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="block rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 hover:border-slate-700"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-sky-300">{doc.title}</span>
-                    <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
-                  </div>
-                  <p className="mt-1 text-xs text-slate-400">{doc.summary}</p>
-                </a>
-              ))}
-            </div>
+            {(failure?.doc_references_json || []).length === 0 ? (
+              <div className="text-xs text-slate-500">No documentation references attached.</div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {(failure?.doc_references_json || []).map((doc, idx) => (
+                  <a
+                    key={idx}
+                    href={doc.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="block rounded-lg border border-slate-200 bg-slate-50 p-3.5 transition hover:border-indigo-300 hover:bg-indigo-50/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium text-indigo-700">{doc.title}</span>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-600">{doc.summary}</p>
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

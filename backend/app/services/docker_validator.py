@@ -64,7 +64,7 @@ def apply_unified_diff_to_dir(target_dir: Path, patch_diff: str) -> List[str]:
         cursor = 0
 
         for hunk in patched_file:
-            hunk_start_idx = max(0, hunk.source_start - 1)
+            hunk_start_idx = max(0, hunk.source_start - int(hunk.source_length > 0))
             while cursor < hunk_start_idx and cursor < len(original_lines):
                 new_lines.append(original_lines[cursor])
                 cursor += 1
