@@ -135,7 +135,10 @@ def run_repair_pipeline(failure_id: int, db_session: Optional[Session] = None) -
         def prepare_with_retry(raw):
             candidate, report = prepare_patch(raw, repo_dir)
             errors = report["errors"]
-            if errors and all(e.startswith(("Invalid unified diff format", "Source mismatch", "Patch diff is empty")) for e in errors):
+            if errors and all(
+                e.startswith(("Invalid unified diff format", "Source mismatch", "Patch diff is empty", "Repeated patch target"))
+                for e in errors
+            ):
                 feedback = "; ".join(errors)[:600]
                 _transition(db, failure, JobStatus.VALIDATING, "PATCH_FORMAT_RETRY",
                             f"Regenerating patch once after validation failed. {feedback}")
@@ -257,7 +260,20 @@ def _resolve_repo_workspace(
     if not client.is_configured or not affected_files:
         raise ValueError("Cannot load repository source. Check GitHub access and diagnosed files.")
     tmp = Path(tempfile.mkdtemp(prefix="pg_repo_"))
-    for rel_path in affected_files[:10]:
+    if client.download_repo_archive(repo_full_name, branch, tmp) is True:
+        if any(path.is_file() for path in tmp.rglob("*")):
+            return tmp, tmp
+
+    fetch_paths: list[str] = list(dict.fromkeys(affected_files[:10]))
+    for rel_path in list(fetch_paths):
+        parent = Path(rel_path.replace("\\", "/")).parent
+        while str(parent) not in ("", "."):
+            init_path = (parent / "__init__.py").as_posix()
+            if init_path not in fetch_paths:
+                fetch_paths.append(init_path)
+            parent = parent.parent
+
+    for rel_path in fetch_paths:
         try:
             info = client.get_file_content(repo_full_name, rel_path, ref=branch)
             target = (tmp / rel_path).resolve()

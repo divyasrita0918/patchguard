@@ -673,3 +673,130 @@ def test_auto_poller_detects_new_failure(db_session, monkeypatch):
 
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     get_settings.cache_clear()
+
+
+def test_approval_queues_background_pr_when_auto_create_pr_enabled(client, db_session):
+    repo = Repository(
+        full_name="acme/bg-approval",
+        owner="acme",
+        name="bg-approval",
+        default_branch="main",
+        language="Python",
+        is_allowed=True,
+        is_active=True,
+    )
+    db_session.add(repo)
+    db_session.flush()
+    failure = WorkflowFailure(
+        repository_id=repo.id,
+        github_run_id="bg-pr-run-1",
+        workflow_name="CI",
+        branch="main",
+        commit_sha="deadbeef1234",
+        status=JobStatus.AWAITING_APPROVAL,
+        is_demo=True,
+        patch_diff="--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n",
+    )
+    db_session.add(failure)
+    db_session.commit()
+
+    with patch("app.api.routes.run_pr_creation_background") as bg_task:
+        resp = client.post(
+            f"/api/failures/{failure.id}/approval",
+            json={
+                "decision": "approve",
+                "reviewer": "alice",
+                "confirmed": True,
+                "auto_create_pr": True,
+            },
+        )
+
+    assert resp.status_code == 200
+    assert resp.json()["status"] == JobStatus.APPROVED.value
+    bg_task.assert_called_once_with(failure.id)
+
+
+def test_create_pr_async_dispatches_background_task(client, db_session):
+    repo = Repository(
+        full_name="acme/bg-pr-endpoint",
+        owner="acme",
+        name="bg-pr-endpoint",
+        default_branch="main",
+        language="Python",
+        is_allowed=True,
+        is_active=True,
+    )
+    db_session.add(repo)
+    db_session.flush()
+    failure = WorkflowFailure(
+        repository_id=repo.id,
+        github_run_id="bg-pr-run-2",
+        workflow_name="CI",
+        branch="main",
+        commit_sha="deadbeef1234",
+        status=JobStatus.APPROVED,
+        approval_status="APPROVED",
+        approved_by="alice",
+        is_demo=True,
+        patch_diff="--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n",
+    )
+    db_session.add(failure)
+    db_session.commit()
+
+    with patch("app.api.routes.run_pr_creation_background") as bg_task:
+        resp = client.post(f"/api/failures/{failure.id}/pr?run_sync=false")
+
+    assert resp.status_code == 200
+    assert resp.json()["status"] == JobStatus.APPROVED.value
+    bg_task.assert_called_once_with(failure.id)
+
+
+def test_run_pr_creation_background_records_failure_on_error(db_session, monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+    from app.models.models import ExecutionHistory
+    from app.services import pr_creator
+
+    repo = Repository(
+        full_name="acme/bg-pr-err",
+        owner="acme",
+        name="bg-pr-err",
+        default_branch="main",
+        language="Python",
+        is_allowed=True,
+        is_active=True,
+    )
+    db_session.add(repo)
+    db_session.flush()
+    failure = WorkflowFailure(
+        repository_id=repo.id,
+        github_run_id="bg-pr-run-3",
+        workflow_name="CI",
+        branch="main",
+        commit_sha="deadbeef1234",
+        status=JobStatus.APPROVED,
+        approval_status="APPROVED",
+        approved_by="alice",
+        is_demo=False,
+        patch_diff="--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n",
+    )
+    db_session.add(failure)
+    db_session.commit()
+
+    test_session_maker = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
+    monkeypatch.setattr(pr_creator, "SessionLocal", test_session_maker)
+    monkeypatch.setattr(
+        pr_creator,
+        "create_pull_request_for_failure",
+        MagicMock(side_effect=pr_creator.PRCreationError("GitHub 403 error")),
+    )
+
+    pr_creator.run_pr_creation_background(failure.id)
+    db_session.refresh(failure)
+    assert failure.status == JobStatus.FAILED
+    assert "GitHub 403 error" in (failure.error_message or "")
+    hist = (
+        db_session.query(ExecutionHistory)
+        .filter_by(failure_id=failure.id, stage="PR_CREATION_FAILED")
+        .one()
+    )
+    assert hist.to_status == JobStatus.FAILED.value

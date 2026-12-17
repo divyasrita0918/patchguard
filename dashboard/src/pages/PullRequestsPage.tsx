@@ -1,16 +1,21 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ExternalLink, GitPullRequest } from 'lucide-react';
+import { ExternalLink, GitPullRequest, Loader2 } from 'lucide-react';
 import { StatusBadge } from '../components/StatusBadge';
 import { useSelectedJob } from '../context/SelectedJobContext';
+import { useFailures } from '../hooks/useFailures';
 import { api } from '../services/api';
 import type { FailureSummary } from '../types';
 
 export function PullRequestsPage() {
   const { setSelectedJobId } = useSelectedJob();
+  const { failures } = useFailures();
   const [prs, setPrs] = useState<FailureSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const creatingPrs = failures.filter((f) => f.status === 'APPROVED');
+  const createdPrCount = failures.filter((f) => f.status === 'PR_CREATED').length;
 
   useEffect(() => {
     api
@@ -18,7 +23,7 @@ export function PullRequestsPage() {
       .then(setPrs)
       .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load pull requests'))
       .finally(() => setLoading(false));
-  }, []);
+  }, [createdPrCount, creatingPrs.length]);
 
   return (
     <div className="space-y-6">
@@ -39,6 +44,18 @@ export function PullRequestsPage() {
           {error}
         </div>
       )}
+
+      {creatingPrs.map((job) => (
+        <div
+          key={job.id}
+          className="flex items-center gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-900"
+        >
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" aria-hidden="true" />
+          <span>
+            <strong>Job #{job.id}</strong> ({job.repository_name}) — creating Pull Request in background...
+          </span>
+        </div>
+      ))}
 
       {loading ? (
         <div className="text-sm text-slate-500">Loading pull requests...</div>

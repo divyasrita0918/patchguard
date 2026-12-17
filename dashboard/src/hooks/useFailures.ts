@@ -10,6 +10,7 @@ const ACTIVE_STATUSES: ReadonlySet<JobStatus> = new Set([
   'ANALYZING',
   'PATCHING',
   'VALIDATING',
+  'APPROVED',
 ]);
 
 function isActiveStatus(status: JobStatus): boolean {

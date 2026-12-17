@@ -3,7 +3,9 @@
 import base64
 import io
 import logging
+import stat
 import zipfile
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -100,6 +102,50 @@ class GitHubClient:
             "sha": data.get("sha"),
             "content": decoded,
         }
+
+    def download_repo_archive(
+        self,
+        full_name: str,
+        ref: str,
+        target_dir: Path,
+        max_files: int = 500,
+        max_total_bytes: int = 20_000_000,
+    ) -> bool:
+        """Download and safely extract a repository zipball for ref into target_dir."""
+        ignored_parts = {".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache"}
+        try:
+            resp = self._request("GET", f"/repos/{full_name}/zipball/{ref}")
+            root_resolved = target_dir.resolve()
+            entries: List[tuple[zipfile.ZipInfo, Path]] = []
+            total_bytes = 0
+            with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+                for info in zf.infolist():
+                    if info.is_dir() or stat.S_ISLNK(info.external_attr >> 16):
+                        continue
+                    parts = PurePosixPath(info.filename).parts
+                    if len(parts) < 2:
+                        continue
+                    rel_parts = parts[1:]
+                    if any(part in ("", ".", "..") or part in ignored_parts for part in rel_parts):
+                        continue
+                    if info.file_size > 2_000_000:
+                        continue
+                    total_bytes += info.file_size
+                    if len(entries) >= max_files or total_bytes > max_total_bytes:
+                        logger.warning("Repo archive %s@%s exceeds extraction limit; falling back.", full_name, ref)
+                        return False
+                    dest = (root_resolved / Path(*rel_parts)).resolve()
+                    if not dest.is_relative_to(root_resolved):
+                        continue
+                    entries.append((info, dest))
+
+                for info, dest in entries:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(zf.read(info))
+            return len(entries) > 0
+        except Exception as exc:
+            logger.warning("Could not download archive for %s@%s: %s", full_name, ref, exc)
+            return False
 
     def get_branch_sha(self, full_name: str, branch: str) -> str:
         """Get the latest commit SHA of a branch."""

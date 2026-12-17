@@ -109,6 +109,10 @@ class ApprovalRequest(BaseModel):
         ...,
         description="Must be explicitly true to record a human approval/rejection decision.",
     )
+    auto_create_pr: bool = Field(
+        default=False,
+        description="When true on approval, queue PR creation as a background task.",
+    )
 
 
 class DemoTriggerRequest(BaseModel):

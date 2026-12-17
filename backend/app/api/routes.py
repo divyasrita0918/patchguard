@@ -25,7 +25,11 @@ from app.schemas.schemas import (
 from app.services.approval_service import ApprovalError, process_human_decision
 from app.services.docker_validator import is_docker_available
 from app.services.github_client import GitHubAPIError, GitHubClient
-from app.services.pr_creator import PRCreationError, create_pull_request_for_failure
+from app.services.pr_creator import (
+    PRCreationError,
+    create_pull_request_for_failure,
+    run_pr_creation_background,
+)
 from app.services.webhook_service import process_workflow_run_webhook, verify_github_signature
 from app.workers.pipeline_worker import run_repair_pipeline
 
@@ -480,6 +484,7 @@ def retry_failure_pipeline(
 def submit_approval(
     failure_id: int,
     payload: ApprovalRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     """Submit explicit human approval or rejection for a validated patch."""
@@ -496,17 +501,38 @@ def submit_approval(
             comment=payload.comment,
             confirmed=payload.confirmed,
         )
+        if payload.auto_create_pr and updated.status == JobStatus.APPROVED:
+            background_tasks.add_task(run_pr_creation_background, updated.id)
         return _to_failure_detail(updated)
     except ApprovalError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/failures/{failure_id}/pr", response_model=FailureDetailResponse)
-def create_pr(failure_id: int, db: Session = Depends(get_db)):
+def create_pr(
+    failure_id: int,
+    background_tasks: BackgroundTasks,
+    run_sync: bool = Query(default=True),
+    db: Session = Depends(get_db),
+):
     """Create a GitHub Pull Request for an explicitly approved patch."""
     failure = db.query(WorkflowFailure).filter(WorkflowFailure.id == failure_id).first()
     if not failure:
         raise HTTPException(status_code=404, detail="Workflow failure not found.")
+
+    if not run_sync:
+        if failure.status != JobStatus.APPROVED:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Failure #{failure.id} must be APPROVED before creating a PR "
+                    f"(current: {failure.status.value})."
+                ),
+            )
+        if not failure.patch_diff:
+            raise HTTPException(status_code=400, detail="No patch diff available to commit.")
+        background_tasks.add_task(run_pr_creation_background, failure.id)
+        return _to_failure_detail(failure)
 
     try:
         updated = create_pull_request_for_failure(db=db, failure=failure)

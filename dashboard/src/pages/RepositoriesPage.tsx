@@ -71,7 +71,7 @@ export function RepositoriesPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="max-w-5xl space-y-5">
       <div>
         <h1 className="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">
           Repositories
@@ -158,18 +158,18 @@ export function RepositoriesPage() {
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 <tr>
-                  <th className="px-5 py-3">Repository</th>
-                  <th className="px-5 py-3">Branch</th>
-                  <th className="px-5 py-3">Language</th>
-                  <th className="px-5 py-3">Failures</th>
-                  <th className="px-5 py-3">Allowlist</th>
-                  <th className="px-5 py-3 text-right">Actions</th>
+                  <th className="px-4 py-2.5">Repository</th>
+                  <th className="px-4 py-2.5">Branch</th>
+                  <th className="px-4 py-2.5">Language</th>
+                  <th className="px-4 py-2.5">Failures</th>
+                  <th className="px-4 py-2.5">Allowlist</th>
+                  <th className="px-4 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {repos.map((repo) => (
                   <tr key={repo.id} className="transition-colors hover:bg-slate-50">
-                    <td className="px-5 py-3.5">
+                    <td className="px-4 py-2.5">
                       <div className="flex items-center gap-2 font-medium text-slate-900">
                         <FolderGit2 className="h-4 w-4 shrink-0 text-indigo-600" aria-hidden="true" />
                         <span>{repo.full_name}</span>
@@ -189,12 +189,12 @@ export function RepositoriesPage() {
                         <div className="mt-0.5 text-xs text-slate-500">{repo.description}</div>
                       )}
                     </td>
-                    <td className="px-5 py-3.5 font-mono text-xs text-slate-700">
+                    <td className="px-4 py-2.5 font-mono text-xs text-slate-700 whitespace-nowrap">
                       {repo.default_branch}
                     </td>
-                    <td className="px-5 py-3.5 text-slate-700">{repo.language}</td>
-                    <td className="px-5 py-3.5 tabular-nums text-slate-700">{repo.failure_count}</td>
-                    <td className="px-5 py-3.5">
+                    <td className="px-4 py-2.5 text-slate-700 whitespace-nowrap">{repo.language}</td>
+                    <td className="px-4 py-2.5 tabular-nums text-slate-700">{repo.failure_count}</td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => toggleAllowlist(repo)}
@@ -212,7 +212,7 @@ export function RepositoriesPage() {
                         {repo.is_allowed ? 'Allowlisted' : 'Blocked'}
                       </button>
                     </td>
-                    <td className="px-5 py-3.5 text-right">
+                    <td className="px-4 py-2.5 text-right">
                       <button
                         type="button"
                         onClick={() => handleDelete(repo)}

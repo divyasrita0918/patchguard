@@ -14,6 +14,10 @@ def recount(diff: str) -> str:
         return ""
     if not lines[-1].endswith("\n"):
         lines[-1] += "\n"
+    while lines and lines[-1].strip() in ("---", "+++", "```"):
+        lines.pop()
+    if not lines:
+        return ""
     while len(lines) % 2 == 0 and lines[:len(lines)//2] == lines[len(lines)//2:]:
         lines = lines[:len(lines)//2]
 
@@ -43,6 +47,37 @@ def recount(diff: str) -> str:
     return "".join(lines)
 
 
+def _locate_hunk_start(
+    source: list[str],
+    expected: list[str],
+    approx_start: int,
+    cursor: int,
+) -> tuple[int | None, bool]:
+    """Find exact or unambiguously shifted 0-based hunk start at or after cursor."""
+    if not expected:
+        return (approx_start, False) if cursor <= approx_start <= len(source) else (None, False)
+    if cursor <= approx_start <= len(source) - len(expected):
+        if source[approx_start:approx_start + len(expected)] == expected:
+            return approx_start, False
+    if not any(line.strip() for line in expected):
+        return None, False
+
+    matches = [
+        idx
+        for idx in range(cursor, len(source) - len(expected) + 1)
+        if source[idx:idx + len(expected)] == expected
+    ]
+    if len(matches) == 1:
+        if len(expected) >= 2 or abs(matches[0] - max(approx_start, cursor)) <= 20:
+            return matches[0], True
+    elif len(matches) > 1 and len(expected) >= 2:
+        ranked = sorted(matches, key=lambda idx: abs(idx - approx_start))
+        best_dist = abs(ranked[0] - approx_start)
+        if best_dist <= 15 and best_dist < abs(ranked[1] - approx_start):
+            return ranked[0], True
+    return None, False
+
+
 def prepare_patch(diff: str, repo: Path):
     candidate = recount(diff)
     # Deduplicate complete, byte-identical sections only. Never trim distinct edits.
@@ -55,6 +90,7 @@ def prepare_patch(diff: str, repo: Path):
     errors = report["errors"]
     seen = set()
     rebuilt = []
+    adjusted = False
     files = PatchSet(candidate)
     if all(file.is_modified_file and all(
         [line.value for line in h if line.is_context or line.is_removed] ==
@@ -67,8 +103,11 @@ def prepare_patch(diff: str, repo: Path):
 
     for file in files:
         target = (repo / file.path).resolve()
-        if not target.is_relative_to(repo.resolve()) or target in seen:
-            errors.append(f"Unsafe or repeated patch target: {file.path}")
+        if not target.is_relative_to(repo.resolve()):
+            errors.append(f"Unsafe patch target: {file.path}")
+            continue
+        if target in seen:
+            errors.append(f"Repeated patch target: {file.path}. Emit each file only once.")
             continue
         seen.add(target)
         if file.is_added_file:
@@ -84,10 +123,12 @@ def prepare_patch(diff: str, repo: Path):
         cursor = 0
         for hunk in file:
             expected = [line.value.rstrip("\n") for line in hunk if line.is_context or line.is_removed]
-            start = hunk.source_start - int(bool(expected))
-            if start < cursor or start > len(source) or source[start:start+len(expected)] != expected:
+            approx_start = hunk.source_start - int(bool(expected))
+            start, shifted = _locate_hunk_start(source, expected, approx_start, cursor)
+            if start is None:
                 errors.append(f"Source mismatch: {file.path} at line {hunk.source_start}. Copy exact source lines and offsets.")
                 break
+            adjusted = adjusted or shifted
             updated.extend(source[cursor:start])
             updated.extend(line.value.rstrip("\n") for line in hunk if line.is_context or line.is_added)
             cursor = start + len(expected)
@@ -105,7 +146,7 @@ def prepare_patch(diff: str, repo: Path):
         errors.append("Invalid unified diff format: no edits found")
     if not errors:
         # Keep already correct, source-verified patches byte-for-byte for review.
-        if candidate == diff:
+        if not adjusted and candidate == diff:
             return candidate, report
         canonical = "".join(rebuilt)
         return canonical, validate_patch(canonical, repo_dir=repo)

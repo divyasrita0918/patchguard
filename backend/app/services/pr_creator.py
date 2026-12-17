@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from unidiff import PatchSet
 
 from app.config import get_settings
+from app.database import SessionLocal
 from app.models.models import AuditLog, ExecutionHistory, JobStatus, WorkflowFailure
 from app.services.docker_validator import apply_unified_diff_to_dir
 from app.services.github_client import GitHubAPIError, GitHubClient
@@ -117,6 +118,44 @@ def create_pull_request_for_failure(db: Session, failure: WorkflowFailure) -> Wo
     db.commit()
     db.refresh(failure)
     return failure
+
+
+def run_pr_creation_background(failure_id: int) -> None:
+    """Create a GitHub Pull Request in a dedicated DB session for background tasks."""
+    db = SessionLocal()
+    try:
+        failure = db.query(WorkflowFailure).filter(WorkflowFailure.id == failure_id).first()
+        if failure is None or failure.status != JobStatus.APPROVED:
+            return
+        create_pull_request_for_failure(db=db, failure=failure)
+    except Exception as exc:
+        logger.exception("Background PR creation failed for WorkflowFailure #%s", failure_id)
+        failure = db.query(WorkflowFailure).filter(WorkflowFailure.id == failure_id).first()
+        if failure is not None and failure.status == JobStatus.APPROVED:
+            previous_status = failure.status.value
+            failure.status = JobStatus.FAILED
+            failure.error_message = str(exc)
+            db.add(
+                ExecutionHistory(
+                    failure_id=failure.id,
+                    from_status=previous_status,
+                    to_status=JobStatus.FAILED.value,
+                    stage="PR_CREATION_FAILED",
+                    message=f"PR creation failed: {exc}",
+                )
+            )
+            db.add(
+                AuditLog(
+                    event_type="PR_CREATION_FAILED",
+                    actor=failure.approved_by or "system",
+                    repository=failure.repository.full_name if failure.repository else None,
+                    failure_id=failure.id,
+                    details_json={"error": str(exc)},
+                )
+            )
+            db.commit()
+    finally:
+        db.close()
 
 
 def _create_real_github_pr(

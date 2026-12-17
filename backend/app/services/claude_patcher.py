@@ -1,5 +1,6 @@
 """Code patch generation via Claude Code CLI or Gemini API (zero-paid-API fallback)."""
 
+import ast
 import difflib
 import logging
 import os
@@ -148,23 +149,74 @@ def _strip_code_fences(text: str) -> str:
         if lines and lines[-1].strip() == "```":
             lines = lines[:-1]
         output = "\n".join(lines)
-    return output
+    lines = output.splitlines()
+    while lines and lines[-1].strip() in ("---", "+++", "```"):
+        lines.pop()
+    return "\n".join(lines)
+
+
+def _discover_local_imports(repo_dir: Path, source_file: Path) -> List[str]:
+    """Resolve local repository modules imported by a Python file (1 hop)."""
+    if source_file.suffix != ".py":
+        return []
+    try:
+        tree = ast.parse(source_file.read_text(encoding="utf-8", errors="replace"))
+    except SyntaxError:
+        return []
+
+    candidates: List[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            candidates.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            candidates.append(node.module)
+            candidates.extend(f"{node.module}.{alias.name}" for alias in node.names)
+
+    resolved: List[str] = []
+    repo_root = repo_dir.resolve()
+    for mod_name in dict.fromkeys(candidates):
+        rel_base = mod_name.replace(".", "/")
+        for suffix in (f"{rel_base}.py", f"{rel_base}/__init__.py"):
+            candidate = (repo_dir / suffix).resolve()
+            if candidate.is_relative_to(repo_root) and candidate.is_file():
+                resolved.append(candidate.relative_to(repo_root).as_posix())
+                break
+    return resolved
 
 
 def _read_affected_files(repo_dir: Path, affected_files: List[str]) -> str:
-    snippets: List[str] = []
-    for rel_path in affected_files[:5]:
+    repo_root = repo_dir.resolve()
+    initial_paths: List[str] = []
+    for rel_path in dict.fromkeys(affected_files):
         cleaned = rel_path.replace("\\", "/").lstrip("/")
-        if ".." in cleaned.split("/"):
-            continue
+        if cleaned and ".." not in cleaned.split("/"):
+            initial_paths.append(cleaned)
+
+    expanded_paths: List[str] = list(initial_paths)
+    for cleaned in initial_paths:
         target = (repo_dir / cleaned).resolve()
-        try:
-            target.relative_to(repo_dir.resolve())
-        except ValueError:
+        if target.is_relative_to(repo_root) and target.is_file():
+            for imp in _discover_local_imports(repo_dir, target):
+                if imp not in expanded_paths:
+                    expanded_paths.append(imp)
+
+    # Show implementation files before test files so the patcher never runs out of context on targets.
+    ordered_paths = [p for p in expanded_paths if not p.startswith("tests/")] + [
+        p for p in expanded_paths if p.startswith("tests/")
+    ]
+
+    snippets: List[str] = []
+    total_chars = 0
+    for cleaned in ordered_paths:
+        if len(snippets) >= 10 or total_chars >= 24000:
+            break
+        target = (repo_dir / cleaned).resolve()
+        if not target.is_relative_to(repo_root) or not target.is_file():
             continue
-        if target.is_file():
-            content = target.read_text(encoding="utf-8", errors="replace")[:6000]
-            snippets.append(f"=== FILE: {cleaned} ===\n{content}")
+        remaining = min(6000, 24000 - total_chars)
+        content = target.read_text(encoding="utf-8", errors="replace")[:remaining]
+        snippets.append(f"=== FILE: {cleaned} ===\n{content}")
+        total_chars += len(content)
     return "\n\n".join(snippets)
 
 

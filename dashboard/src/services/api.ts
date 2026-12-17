@@ -69,15 +69,21 @@ export const api = {
 
   submitApproval: (
     id: number,
-    payload: { decision: 'approve' | 'reject'; reviewer: string; comment?: string; confirmed: boolean }
+    payload: {
+      decision: 'approve' | 'reject';
+      reviewer: string;
+      comment?: string;
+      confirmed: boolean;
+      auto_create_pr?: boolean;
+    }
   ) =>
     request<FailureDetail>(`/failures/${id}/approval`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  createPullRequest: (id: number) =>
-    request<FailureDetail>(`/failures/${id}/pr`, {
+  createPullRequest: (id: number, runSync = false) =>
+    request<FailureDetail>(`/failures/${id}/pr?run_sync=${runSync}`, {
       method: 'POST',
     }),
 

@@ -50,3 +50,113 @@ def test_remote_source_uses_requested_ref(tmp_path, monkeypatch):
     repo, _ = worker._resolve_repo_workspace("org/project", "abc123", None, ["app.py"], False)
     assert (repo / "app.py").read_text() == "remote"
     client.get_file_content.assert_called_once_with("org/project", "app.py", ref="abc123")
+
+
+def test_shifted_hunk_offset_realigned_for_double_blank_lines(tmp_path):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "parser.py").write_text(
+        '"""JSON parsing helper."""\n'
+        "\n"
+        "import json\n"
+        "from typing import Any, Dict\n"
+        "\n"
+        "\n"
+        "def safe_parse_json(raw: str) -> Dict[str, Any]:\n"
+        '    """Parse JSON safely."""\n'
+        "    return json.loads(raw)\n",
+        encoding="utf-8",
+    )
+    shifted_diff = (
+        "--- a/app/parser.py\n"
+        "+++ b/app/parser.py\n"
+        "@@ -5,4 +5,7 @@\n"
+        " \n"
+        " def safe_parse_json(raw: str) -> Dict[str, Any]:\n"
+        '     """Parse JSON safely."""\n'
+        "-    return json.loads(raw)\n"
+        "+    try:\n"
+        "+        return json.loads(raw)\n"
+        "+    except json.JSONDecodeError:\n"
+        "+        return {}\n"
+    )
+    result, report = prepare_patch(shifted_diff, tmp_path)
+    assert report["valid"], report
+    assert "@@ -6,4 +6,7 @@" in result
+
+
+def test_remote_source_fetches_package_init_on_fallback(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from app.workers import pipeline_worker as worker
+
+    client = Mock(is_configured=True)
+    client.download_repo_archive.return_value = False
+    client.get_file_content.side_effect = lambda repo, path, ref: {"content": f"#{path}"}
+    monkeypatch.setattr(worker, "GitHubClient", lambda: client)
+    monkeypatch.setattr(worker.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path))
+
+    repo, _ = worker._resolve_repo_workspace("org/project", "abc123", None, ["app/parser.py"], False)
+    assert (repo / "app" / "parser.py").read_text() == "#app/parser.py"
+    assert (repo / "app" / "__init__.py").read_text() == "#app/__init__.py"
+
+
+def test_github_client_download_repo_archive(tmp_path):
+    import io
+    import zipfile
+    from unittest.mock import Mock
+    from app.services.github_client import GitHubClient
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("org-proj-abc123/app.py", "def divide(a, b):\n    return a / b\n")
+        zf.writestr("org-proj-abc123/app/__init__.py", "")
+        zf.writestr("org-proj-abc123/app/parser.py", "import json\n")
+        zf.writestr("org-proj-abc123/.git/HEAD", "ref: refs/heads/main\n")
+
+    client = GitHubClient(token="ghp_testtoken12345678901234567890")
+    client._request = Mock(return_value=Mock(content=buf.getvalue()))
+
+    ok = client.download_repo_archive("org/proj", "abc123", tmp_path)
+    assert ok is True
+    assert (tmp_path / "app.py").exists()
+    assert (tmp_path / "app" / "__init__.py").exists()
+    assert (tmp_path / "app" / "parser.py").exists()
+    assert not (tmp_path / ".git").exists()
+
+
+def test_read_affected_files_includes_up_to_ten_files(tmp_path):
+    from app.services.claude_patcher import _read_affected_files
+
+    paths = []
+    for i in range(8):
+        name = f"mod_{i}.py"
+        (tmp_path / name).write_text(f"val = {i}\n", encoding="utf-8")
+        paths.append(name)
+
+    ctx = _read_affected_files(tmp_path, paths)
+    for name in paths:
+        assert f"=== FILE: {name} ===" in ctx
+
+
+def test_read_affected_files_discovers_imported_source_module(tmp_path):
+    from app.services.claude_patcher import _read_affected_files
+
+    (tmp_path / "app").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "app" / "calculator.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_calculator.py").write_text(
+        "from app.calculator import add\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+        encoding="utf-8",
+    )
+
+    ctx = _read_affected_files(tmp_path, ["tests/test_calculator.py"])
+    assert "=== FILE: app/calculator.py ===" in ctx
+    assert ctx.index("=== FILE: app/calculator.py ===") < ctx.index("=== FILE: tests/test_calculator.py ===")
+
+
+def test_trailing_markdown_separator_stripped(tmp_path):
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    diff = "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n---\n"
+    result, report = prepare_patch(diff, tmp_path)
+    assert report["valid"], report
+    assert not result.endswith("---\n")

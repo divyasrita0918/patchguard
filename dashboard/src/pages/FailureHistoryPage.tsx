@@ -39,7 +39,7 @@ export function FailureHistoryPage({ mode = 'failed' }: FailureHistoryPageProps)
       : 'Unresolved, active, or failed repair jobs requiring attention.';
 
   return (
-    <div className="space-y-6">
+    <div className="max-w-5xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">
@@ -117,19 +117,19 @@ export function FailureHistoryPage({ mode = 'failed' }: FailureHistoryPageProps)
           <table className="w-full text-left text-sm">
             <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
               <tr>
-                <th className="px-5 py-3">Job</th>
-                <th className="px-5 py-3">Repository</th>
-                <th className="px-5 py-3">Workflow / Branch</th>
-                <th className="px-5 py-3">Patch Fix</th>
-                <th className="px-5 py-3">Status</th>
-                <th className="px-5 py-3 text-right">Actions</th>
+                <th className="px-4 py-2.5">Job</th>
+                <th className="px-4 py-2.5">Repository</th>
+                <th className="px-4 py-2.5">Workflow / Branch</th>
+                <th className="px-4 py-2.5">Patch Fix</th>
+                <th className="px-4 py-2.5">Status</th>
+                <th className="px-4 py-2.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {visibleFailures.map((f) => (
                 <tr key={f.id} className="transition-colors hover:bg-slate-50">
-                  <td className="px-5 py-3.5 font-mono text-xs text-slate-500">#{f.id}</td>
-                  <td className="px-5 py-3.5">
+                  <td className="px-4 py-2.5 font-mono text-xs text-slate-500 whitespace-nowrap">#{f.id}</td>
+                  <td className="px-4 py-2.5">
                     <div className="flex items-center gap-2 font-medium text-slate-900">
                       <span>{f.repository_name}</span>
                       {f.is_demo && (
@@ -142,11 +142,11 @@ export function FailureHistoryPage({ mode = 'failed' }: FailureHistoryPageProps)
                       {f.commit_sha.slice(0, 8)}
                     </div>
                   </td>
-                  <td className="px-5 py-3.5 text-slate-700">
+                  <td className="px-4 py-2.5 text-slate-700">
                     <div>{f.workflow_name}</div>
                     <div className="font-mono text-xs text-slate-500">{f.branch}</div>
                   </td>
-                  <td className="px-5 py-3.5 text-xs">
+                  <td className="px-4 py-2.5 text-xs whitespace-nowrap">
                     {f.sandbox_passed === null ? (
                       <span className="text-slate-400">Pending</span>
                     ) : f.sandbox_passed ? (
@@ -155,10 +155,10 @@ export function FailureHistoryPage({ mode = 'failed' }: FailureHistoryPageProps)
                       <span className="font-medium text-rose-600">Fix Failed</span>
                     )}
                   </td>
-                  <td className="px-5 py-3.5">
+                  <td className="px-4 py-2.5 whitespace-nowrap">
                     <StatusBadge status={f.status} />
                   </td>
-                  <td className="px-5 py-3.5 text-right">
+                  <td className="px-4 py-2.5 text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-2">
                       {f.pr_url && (
                         <a
