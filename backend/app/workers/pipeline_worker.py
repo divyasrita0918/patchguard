@@ -150,6 +150,43 @@ def run_repair_pipeline(failure_id: int, db_session: Optional[Session] = None) -
         sandbox_res = validate_patch_in_sandbox(repo_dir, failure.patch_diff or "")
         failure.sandbox_result_json = sandbox_res
 
+        # 1-attempt self-healing retry if initial patch failed sandbox pytest
+        if not sandbox_res.get("passed"):
+            sandbox_err = (sandbox_res.get("patched") or {}).get("output", "")
+            retry_logs = (
+                f"{logs}\n\n"
+                f"=== PREVIOUS PATCH FAILED SANDBOX PYTEST ===\n"
+                f"Previous Patch:\n{failure.patch_diff}\n\n"
+                f"Sandbox Output:\n{sandbox_err[-4000:]}"
+            )
+            db.add(
+                ExecutionHistory(
+                    failure_id=failure.id,
+                    from_status=JobStatus.VALIDATING.value,
+                    to_status=JobStatus.VALIDATING.value,
+                    stage="SANDBOX_RETRY",
+                    message="Initial patch failed sandbox tests; retrying patch generation once with sandbox feedback.",
+                )
+            )
+            db.commit()
+
+            retry_patch = generate_patch_with_claude(
+                repo_dir=repo_dir,
+                diagnosis=diagnosis,
+                doc_references=docs,
+                logs=retry_logs,
+                is_demo=failure.is_demo,
+            )
+            retry_diff = retry_patch.get("patch_diff", "")
+            retry_val = validate_patch(retry_diff, repo_dir=repo_dir)
+            if retry_val.get("valid"):
+                retry_sandbox = validate_patch_in_sandbox(repo_dir, retry_diff)
+                failure.patch_diff = retry_diff
+                failure.patch_validation_json = retry_val
+                failure.before_after_json = retry_val.get("before_after", [])
+                failure.sandbox_result_json = retry_sandbox
+                sandbox_res = retry_sandbox
+
         sec_scan = run_security_scan(
             repo_dir=repo_dir,
             patch_diff=failure.patch_diff or "",
