@@ -156,7 +156,7 @@ cd backend
 $env:PYTHONPATH="."
 pytest -v
 ```
-All 11 unit & integration tests (webhooks, secret redaction, patch security, Darkbloom/Gemini mocking, sandbox validation, human approval, and PR creation) should pass.
+All 13 unit & integration tests (webhooks, secret redaction, patch security, DeepSeek/Darkbloom/Gemini mocking, sandbox validation, auto-poller, human approval, and PR creation) should pass.
 
 ---
 
@@ -167,3 +167,14 @@ All 11 unit & integration tests (webhooks, secret redaction, patch security, Dar
 - **Patch validator:** Blocks `..` path traversal, `.env`/`.github/workflows/` edits, `eval()`, `exec()`, and `shell=True`.
 - **Hardened Docker sandbox:** Non-root (`1000:1000`), `--network=none`, `--cap-drop=ALL`, memory/CPU/PID limits, and timeouts.
 - **Human-in-the-loop:** Patches are never auto-approved or auto-merged.
+
+---
+
+## Team Ownership Split (4-Person Structure)
+
+| Role | Focus Area | Owned Files / Modules |
+| :--- | :--- | :--- |
+| **Person 1 — Backend Core & GitHub** | FastAPI API, SQLite persistence, webhooks, log retrieval, approval state, and PR creation | `main.py`, `config.py`, `database.py`, `models.py`, `schemas.py`, `routes.py`, `github_client.py`, `webhook_service.py`, `log_retriever.py`, `approval_service.py`, `pr_creator.py` |
+| **Person 2 — AI & Pipeline Orchestration** | Root-cause analysis, multi-provider LLM routing (DeepSeek / Darkbloom / Gemini / Claude), docs lookup, and auto-poller | `gemini_analyzer.py`, `documentation_search.py`, `claude_patcher.py`, `pipeline_worker.py` |
+| **Person 3 — Security, Sandbox & DevOps** | Unified-diff security rules, isolated Docker sandbox (`--network=none`, non-root), `pip-audit`, CI/CD, and containers | `patch_validator.py`, `docker_validator.py`, `security_scanner.py`, `sandbox/Dockerfile`, `backend/Dockerfile`, `dashboard/Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml`, `sample-repo/` |
+| **Person 4 — Frontend Dashboard & QA** | 10-page React/TypeScript/Tailwind UI, API hooks, automated test suite, and documentation | `dashboard/src/**` (all components, hooks, services, types, and 10 pages), `backend/app/tests/`, `README.md`, `END_TO_END_GUIDE.md` |
