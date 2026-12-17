@@ -35,7 +35,7 @@ export function SandboxPage() {
     <div className="space-y-6">
       <InspectorHeader
         title="Sandbox Validation"
-        subtitle="Baseline vs. patched test execution inside an isolated non-root environment."
+        subtitle="Baseline vs. patched pytest execution inside an isolated workspace."
         failures={failures}
         selectedId={selectedId}
         onSelect={setSelectedId}
@@ -45,36 +45,34 @@ export function SandboxPage() {
       {retryError && (
         <div
           role="alert"
-          className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-700"
+          className="rounded border border-[#F4C7D0] bg-[#FDF2F4] px-4 py-3 text-sm text-[#9F1239]"
         >
           {retryError}
         </div>
       )}
 
       {loading && !failure ? (
-        <div className="text-sm text-slate-500">Loading sandbox results...</div>
+        <div className="text-sm text-ink-muted">Loading sandbox results...</div>
       ) : !sb ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500 shadow-sm">
+        <div className="border-t border-hairline py-8 text-sm text-ink-muted">
           No sandbox validation results recorded yet.
         </div>
       ) : (
-        <div className="space-y-5">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 divide-y divide-hairline border-y border-hairline md:grid-cols-3 md:divide-x md:divide-y-0">
+            <div className="flex items-center justify-between px-4 py-3.5">
               <div>
-                <div className="text-xs font-medium uppercase tracking-wider text-slate-500">
-                  Validation Result
-                </div>
-                <div className="mt-1.5 flex items-center gap-2 text-lg font-bold">
+                <div className="text-xs font-medium text-ink-subtle">Test verdict</div>
+                <div className="mt-1 flex items-center gap-2 font-mono text-base font-semibold">
                   {sb.passed ? (
                     <>
-                      <CheckCircle2 className="h-5 w-5 text-emerald-600" aria-hidden="true" />
-                      <span className="text-emerald-700">PASSED</span>
+                      <CheckCircle2 className="h-4 w-4 text-[#166534]" aria-hidden="true" />
+                      <span className="text-[#166534]">PASSED</span>
                     </>
                   ) : (
                     <>
-                      <XCircle className="h-5 w-5 text-rose-600" aria-hidden="true" />
-                      <span className="text-rose-700">FAILED</span>
+                      <XCircle className="h-4 w-4 text-[#9F1239]" aria-hidden="true" />
+                      <span className="text-[#9F1239]">FAILED</span>
                     </>
                   )}
                 </div>
@@ -84,7 +82,7 @@ export function SandboxPage() {
                   type="button"
                   onClick={handleRetry}
                   disabled={retrying}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded border border-accent bg-accent-tint px-2.5 py-1 text-xs font-semibold text-accent hover:bg-accent hover:text-surface disabled:opacity-50"
                 >
                   {retrying ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -96,62 +94,56 @@ export function SandboxPage() {
               )}
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="text-xs font-medium uppercase tracking-wider text-slate-500">
-                Exit Code Delta
-              </div>
-              <div className="mt-1.5 font-mono text-sm font-semibold text-slate-800">
-                <span className="text-rose-600">exit {sb.baseline.exit_code}</span> →{' '}
-                <span className={sb.patched.exit_code === 0 ? 'text-emerald-600' : 'text-rose-600'}>
+            <div className="px-4 py-3.5">
+              <div className="text-xs font-medium text-ink-subtle">Exit code delta</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-ink">
+                <span className="text-[#9F1239]">exit {sb.baseline.exit_code}</span> →{' '}
+                <span className={sb.patched.exit_code === 0 ? 'text-[#166534]' : 'text-[#9F1239]'}>
                   exit {sb.patched.exit_code}
                 </span>
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="text-xs font-medium uppercase tracking-wider text-slate-500">
-                Environment
-              </div>
-              <div className="mt-1.5 flex items-center gap-1.5 font-mono text-xs font-semibold text-indigo-700">
-                <Container className="h-4 w-4" aria-hidden="true" />
+            <div className="px-4 py-3.5">
+              <div className="text-xs font-medium text-ink-subtle">Environment</div>
+              <div className="mt-1 flex items-center gap-1.5 font-mono text-xs font-medium text-ink">
+                <Container className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
                 {sb.execution_mode}
               </div>
             </div>
           </div>
 
           {sb.security_controls && (
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                <Lock className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
-                Isolation Controls
-              </div>
-              <div className="flex flex-wrap gap-2 text-xs text-slate-700">
-                {Object.entries(sb.security_controls).map(([k, v]) => (
-                  <span
-                    key={k}
-                    className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-[11px]"
-                  >
-                    {k}: <strong className="text-indigo-700">{String(v)}</strong>
-                  </span>
-                ))}
-              </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-subtle">
+                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                Isolation:
+              </span>
+              {Object.entries(sb.security_controls).map(([k, v]) => (
+                <span
+                  key={k}
+                  className="rounded border border-hairline bg-surface px-2 py-0.5 font-mono text-[11px] text-ink-muted"
+                >
+                  {k}=<strong className="text-ink">{String(v)}</strong>
+                </span>
+              ))}
             </div>
           )}
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="mb-2 text-xs font-semibold text-rose-600">
-                Baseline Run (Exit {sb.baseline.exit_code})
+            <div>
+              <div className="mb-1.5 text-xs font-medium text-[#9F1239]">
+                Baseline run (exit {sb.baseline.exit_code})
               </div>
-              <pre className="max-h-80 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 whitespace-pre-wrap">
+              <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded border border-[#F4C7D0] bg-surface p-3.5 font-mono text-xs leading-relaxed text-ink">
                 {sb.baseline.output}
               </pre>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="mb-2 text-xs font-semibold text-emerald-700">
-                Patched Run (Exit {sb.patched.exit_code})
+            <div>
+              <div className="mb-1.5 text-xs font-medium text-[#166534]">
+                Patched run (exit {sb.patched.exit_code})
               </div>
-              <pre className="max-h-80 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 whitespace-pre-wrap">
+              <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded border border-[#C1DEC9] bg-surface p-3.5 font-mono text-xs leading-relaxed text-ink">
                 {sb.patched.output}
               </pre>
             </div>

@@ -18,7 +18,7 @@ export function PatchViewerPage() {
     <div className="space-y-6">
       <InspectorHeader
         title="Proposed Code Changes"
-        subtitle="Minimal unified diff, security validation rules, and side-by-side comparison."
+        subtitle="Minimal unified diff, policy checks, and side-by-side file comparison."
         failures={failures}
         selectedId={selectedId}
         onSelect={setSelectedId}
@@ -26,72 +26,76 @@ export function PatchViewerPage() {
       />
 
       {loading && !failure ? (
-        <div className="text-sm text-slate-500">Loading proposed patch...</div>
+        <div className="text-sm text-ink-muted">Loading proposed patch...</div>
       ) : !failure?.patch_diff ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500 shadow-sm">
+        <div className="border-t border-hairline py-8 text-sm text-ink-muted">
           No patch generated yet for this failure.
         </div>
       ) : (
-        <div className="space-y-5">
+        <div className="space-y-6">
           {failure.patch_validation_json && (
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm">
-              <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded border border-hairline bg-surface px-4 py-3">
+              <div className="flex items-center gap-2">
                 {failure.patch_validation_json.valid ? (
-                  <CheckCircle2 className="h-5 w-5 text-emerald-600" aria-hidden="true" />
+                  <CheckCircle2 className="h-4 w-4 text-[#166534]" aria-hidden="true" />
                 ) : (
-                  <XCircle className="h-5 w-5 text-rose-600" aria-hidden="true" />
+                  <XCircle className="h-4 w-4 text-[#9F1239]" aria-hidden="true" />
                 )}
-                <span className="text-sm font-semibold text-slate-900">
-                  Patch Security Validator:{' '}
-                  <span className={failure.patch_validation_json.valid ? 'text-emerald-600' : 'text-rose-600'}>
+                <span className="text-sm font-medium text-ink">
+                  Diff policy validator:{' '}
+                  <strong
+                    className={
+                      failure.patch_validation_json.valid ? 'text-[#166534]' : 'text-[#9F1239]'
+                    }
+                  >
                     {failure.patch_validation_json.valid ? 'Passed' : 'Rejected'}
-                  </span>
+                  </strong>
                 </span>
               </div>
-              <div className="font-mono text-xs text-slate-600">
+              <div className="font-mono text-xs text-ink-muted">
                 {failure.patch_validation_json.files_modified.join(', ')} ·{' '}
-                <span className="font-semibold text-emerald-600">
+                <span className="font-semibold text-[#166534]">
                   +{failure.patch_validation_json.added_lines}
                 </span>{' '}
                 /{' '}
-                <span className="font-semibold text-rose-600">
+                <span className="font-semibold text-[#9F1239]">
                   -{failure.patch_validation_json.removed_lines}
                 </span>
               </div>
             </div>
           )}
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                <Code2 className="h-4 w-4 text-indigo-600" aria-hidden="true" />
-                Unified Diff
+          <div>
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-medium text-ink-muted">
+                <Code2 className="h-3.5 w-3.5 text-ink" aria-hidden="true" />
+                Unified diff
               </div>
               <button
                 type="button"
                 onClick={handleCopyDiff}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                className="inline-flex items-center gap-1.5 rounded border border-hairline bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:bg-recessed"
               >
                 {copiedDiff ? (
                   <>
-                    <Check className="h-3.5 w-3.5 text-emerald-600" /> Copied
+                    <Check className="h-3.5 w-3.5 text-[#166534]" /> Copied
                   </>
                 ) : (
                   <>
-                    <Copy className="h-3.5 w-3.5" /> Copy Diff
+                    <Copy className="h-3.5 w-3.5" /> Copy diff
                   </>
                 )}
               </button>
             </div>
-            <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-6">
+            <pre className="overflow-x-auto rounded border border-hairline bg-surface p-3.5 font-mono text-xs leading-6">
               {failure.patch_diff.split('\n').map((line, i) => {
-                let cls = 'block px-2 text-slate-800';
+                let cls = 'block px-2 text-ink';
                 if (line.startsWith('+') && !line.startsWith('+++'))
-                  cls = 'block px-2 bg-emerald-50 text-emerald-800';
+                  cls = 'block px-2 bg-[#EFF6F1] text-[#166534]';
                 else if (line.startsWith('-') && !line.startsWith('---'))
-                  cls = 'block px-2 bg-rose-50 text-rose-800';
+                  cls = 'block px-2 bg-[#FDF2F4] text-[#9F1239]';
                 else if (line.startsWith('@@'))
-                  cls = 'block px-2 text-indigo-700 font-semibold';
+                  cls = 'block px-2 text-accent font-semibold';
                 return (
                   <span key={i} className={cls}>
                     {line || ' '}
@@ -102,18 +106,22 @@ export function PatchViewerPage() {
           </div>
 
           {(failure.before_after_json || []).map((item, idx) => (
-            <div key={idx} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="mb-3 font-mono text-xs font-semibold text-slate-900">{item.file}</div>
+            <div key={idx} className="space-y-2.5 border-t border-hairline pt-5">
+              <div className="font-mono text-xs font-semibold text-ink">{item.file}</div>
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                 <div>
-                  <div className="mb-1.5 text-xs font-semibold text-rose-600">Before (Failing)</div>
-                  <pre className="overflow-x-auto rounded-lg border border-rose-200 bg-rose-50/40 p-3 font-mono text-xs leading-5 text-slate-800">
+                  <div className="mb-1.5 text-xs font-medium text-[#9F1239]">
+                    Before
+                  </div>
+                  <pre className="overflow-x-auto rounded border border-[#F4C7D0] bg-[#FDF2F4]/60 p-3 font-mono text-xs leading-5 text-ink">
                     {item.before}
                   </pre>
                 </div>
                 <div>
-                  <div className="mb-1.5 text-xs font-semibold text-emerald-700">After (Patched)</div>
-                  <pre className="overflow-x-auto rounded-lg border border-emerald-200 bg-emerald-50/40 p-3 font-mono text-xs leading-5 text-slate-800">
+                  <div className="mb-1.5 text-xs font-medium text-[#166534]">
+                    After
+                  </div>
+                  <pre className="overflow-x-auto rounded border border-[#C1DEC9] bg-[#EFF6F1]/60 p-3 font-mono text-xs leading-5 text-ink">
                     {item.after}
                   </pre>
                 </div>

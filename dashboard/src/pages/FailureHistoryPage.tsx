@@ -35,32 +35,31 @@ export function FailureHistoryPage({ mode = 'failed' }: FailureHistoryPageProps)
   const title = mode === 'passed' ? 'Passed Fixes' : 'CI/CD Failures';
   const subtitle =
     mode === 'passed'
-      ? 'Failures whose generated patches passed sandbox validation.'
-      : 'Unresolved, active, or failed repair jobs requiring attention.';
+      ? 'Runs whose generated patch passed baseline and patched sandbox tests.'
+      : 'Unresolved, running, or failed jobs needing diagnosis or retry.';
 
   return (
-    <div className="max-w-5xl space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="max-w-5xl space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">
-            {title}
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">{subtitle}</p>
+          <h1 className="text-2xl font-semibold text-ink sm:text-3xl">{title}</h1>
+          <p className="mt-1.5 max-w-[65ch] text-sm text-ink-muted">{subtitle}</p>
         </div>
         <button
           type="button"
           onClick={reload}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 rounded border border-hairline bg-surface px-3 py-1.5 text-xs font-medium text-ink transition hover:border-[#C8C2B4] hover:bg-recessed active:translate-y-px disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+          <RefreshCw className={loading ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} aria-hidden="true" />
           Refresh
         </button>
       </div>
 
-      <div className="flex flex-wrap gap-3">
-        <div className="relative flex-1 min-w-[240px]">
+      <div className="flex flex-wrap gap-2.5">
+        <div className="relative min-w-[240px] flex-1">
           <Search
-            className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400"
+            className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-ink-subtle"
             aria-hidden="true"
           />
           <label htmlFor="failure-search" className="sr-only">
@@ -69,10 +68,10 @@ export function FailureHistoryPage({ mode = 'failed' }: FailureHistoryPageProps)
           <input
             id="failure-search"
             type="text"
-            placeholder="Search by repository, branch, workflow, or commit..."
+            placeholder="Filter by repository, branch, workflow, or commit..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder-slate-400 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            className="w-full rounded border border-hairline bg-surface py-1.5 pl-9 pr-3 text-sm text-ink placeholder-ink-subtle focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
           />
         </div>
         <div>
@@ -83,9 +82,9 @@ export function FailureHistoryPage({ mode = 'failed' }: FailureHistoryPageProps)
             id="failure-status-filter"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            className="rounded border border-hairline bg-surface px-3 py-1.5 text-sm text-ink focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
           >
-            <option value="">All Statuses</option>
+            <option value="">All statuses</option>
             {STATUSES.filter(Boolean).map((s) => (
               <option key={s} value={s}>
                 {s.replace(/_/g, ' ')}
@@ -98,61 +97,63 @@ export function FailureHistoryPage({ mode = 'failed' }: FailureHistoryPageProps)
       {error && (
         <div
           role="alert"
-          className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-700"
+          className="rounded border border-[#F4C7D0] bg-[#FDF2F4] px-4 py-3 text-sm text-[#9F1239]"
         >
           {error}
         </div>
       )}
 
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+      <div className="overflow-x-auto rounded border border-hairline bg-surface">
         {loading ? (
-          <div className="p-6 text-sm text-slate-500">Loading jobs...</div>
+          <div className="p-6 text-sm text-ink-muted">Loading jobs...</div>
         ) : visibleFailures.length === 0 ? (
-          <div className="p-10 text-center text-sm text-slate-500">
+          <div className="p-8 text-sm text-ink-muted">
             {mode === 'passed'
-              ? 'No sandbox-verified fixes yet.'
-              : 'No failing or pending jobs right now.'}
+              ? 'No sandbox-verified fixes recorded yet.'
+              : 'No unresolved or failing jobs matching your filter.'}
           </div>
         ) : (
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            <thead className="border-b border-hairline bg-recessed text-xs font-medium text-ink-muted">
               <tr>
                 <th className="px-4 py-2.5">Job</th>
                 <th className="px-4 py-2.5">Repository</th>
                 <th className="px-4 py-2.5">Workflow / Branch</th>
-                <th className="px-4 py-2.5">Patch Fix</th>
+                <th className="px-4 py-2.5">Sandbox</th>
                 <th className="px-4 py-2.5">Status</th>
                 <th className="px-4 py-2.5 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200">
+            <tbody className="divide-y divide-hairline">
               {visibleFailures.map((f) => (
-                <tr key={f.id} className="transition-colors hover:bg-slate-50">
-                  <td className="px-4 py-2.5 font-mono text-xs text-slate-500 whitespace-nowrap">#{f.id}</td>
+                <tr key={f.id} className="transition-colors hover:bg-canvas">
+                  <td className="px-4 py-2.5 font-mono text-xs text-ink-subtle whitespace-nowrap">
+                    #{f.id}
+                  </td>
                   <td className="px-4 py-2.5">
-                    <div className="flex items-center gap-2 font-medium text-slate-900">
+                    <div className="flex items-center gap-2 font-medium text-ink">
                       <span>{f.repository_name}</span>
                       {f.is_demo && (
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                        <span className="rounded border border-hairline bg-recessed px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
                           DEMO
                         </span>
                       )}
                     </div>
-                    <div className="font-mono text-xs text-slate-500">
+                    <div className="font-mono text-xs text-ink-subtle">
                       {f.commit_sha.slice(0, 8)}
                     </div>
                   </td>
-                  <td className="px-4 py-2.5 text-slate-700">
+                  <td className="px-4 py-2.5 text-ink">
                     <div>{f.workflow_name}</div>
-                    <div className="font-mono text-xs text-slate-500">{f.branch}</div>
+                    <div className="font-mono text-xs text-ink-muted">{f.branch}</div>
                   </td>
-                  <td className="px-4 py-2.5 text-xs whitespace-nowrap">
+                  <td className="px-4 py-2.5 font-mono text-xs whitespace-nowrap">
                     {f.sandbox_passed === null ? (
-                      <span className="text-slate-400">Pending</span>
+                      <span className="text-ink-subtle">Pending</span>
                     ) : f.sandbox_passed ? (
-                      <span className="font-medium text-emerald-600">Fix Verified</span>
+                      <span className="font-medium text-[#166534]">Verified</span>
                     ) : (
-                      <span className="font-medium text-rose-600">Fix Failed</span>
+                      <span className="font-medium text-[#9F1239]">Failed</span>
                     )}
                   </td>
                   <td className="px-4 py-2.5 whitespace-nowrap">
@@ -165,7 +166,7 @@ export function FailureHistoryPage({ mode = 'failed' }: FailureHistoryPageProps)
                           href={f.pr_url}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50 px-2 py-1 text-xs font-medium text-teal-700 hover:bg-teal-100"
+                          className="inline-flex items-center gap-1 rounded border border-[#C1DEC9] bg-[#EFF6F1] px-2 py-1 font-mono text-xs font-medium text-[#166534] hover:bg-[#E1F0E5]"
                         >
                           PR #{f.pr_number} <ExternalLink className="h-3 w-3" />
                         </a>
@@ -173,7 +174,7 @@ export function FailureHistoryPage({ mode = 'failed' }: FailureHistoryPageProps)
                       <Link
                         to={`/failures/${f.id}`}
                         onClick={() => setSelectedJobId(f.id)}
-                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-indigo-600 hover:bg-indigo-50"
+                        className="rounded border border-hairline bg-canvas px-2.5 py-1 text-xs font-medium text-accent transition hover:border-accent hover:bg-accent-tint"
                       >
                         Inspect
                       </Link>

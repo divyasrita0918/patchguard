@@ -26,20 +26,18 @@ export function PullRequestsPage() {
   }, [createdPrCount, creatingPrs.length]);
 
   return (
-    <div className="space-y-6">
+    <div className="max-w-4xl space-y-6">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">
-          Generated Pull Requests
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Human-approved patches committed to repair branches with full diagnostic reports.
+        <h1 className="text-2xl font-semibold text-ink sm:text-3xl">Pull Requests</h1>
+        <p className="mt-1.5 max-w-[65ch] text-sm text-ink-muted">
+          Human-approved patches committed to repair branches. Auto-merge remains disabled.
         </p>
       </div>
 
       {error && (
         <div
           role="alert"
-          className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-700"
+          className="rounded border border-[#F4C7D0] bg-[#FDF2F4] px-4 py-3 text-sm text-[#9F1239]"
         >
           {error}
         </div>
@@ -48,9 +46,9 @@ export function PullRequestsPage() {
       {creatingPrs.map((job) => (
         <div
           key={job.id}
-          className="flex items-center gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-900"
+          className="flex items-center gap-2.5 rounded border border-[#BFD0F5] bg-accent-tint px-4 py-3 text-sm text-accent"
         >
-          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" aria-hidden="true" />
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
           <span>
             <strong>Job #{job.id}</strong> ({job.repository_name}) — creating Pull Request in background...
           </span>
@@ -58,53 +56,57 @@ export function PullRequestsPage() {
       ))}
 
       {loading ? (
-        <div className="text-sm text-slate-500">Loading pull requests...</div>
+        <div className="text-sm text-ink-muted">Loading pull requests...</div>
       ) : prs.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500 shadow-sm">
-          No Pull Requests created yet. Approve a validated patch in Human Approval to create one.
+        <div className="border-t border-hairline py-8 text-sm text-ink-muted">
+          No Pull Requests opened yet. Approve a validated patch in{' '}
+          <Link to="/approval" className="font-medium text-accent underline underline-offset-2">
+            Approval Queue
+          </Link>{' '}
+          to open one.
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="divide-y divide-hairline rounded border border-hairline bg-surface">
           {prs.map((pr) => (
             <div
               key={pr.id}
-              className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-slate-300"
+              className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 transition-colors hover:bg-canvas"
             >
               <div className="flex items-start gap-3">
-                <GitPullRequest className="mt-0.5 h-5 w-5 shrink-0 text-teal-600" aria-hidden="true" />
+                <GitPullRequest className="mt-0.5 h-4 w-4 shrink-0 text-[#166534]" aria-hidden="true" />
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-slate-900">
+                    <span className="font-medium text-ink">
                       {pr.repository_name} #{pr.pr_number}
                     </span>
                     <StatusBadge status={pr.status} />
                     {pr.is_demo && (
-                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                        DEMO PR
+                      <span className="rounded border border-hairline bg-recessed px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                        DEMO
                       </span>
                     )}
                   </div>
-                  <div className="mt-1 text-xs text-slate-500">
-                    Job #{pr.id} · {pr.workflow_name} · Branch{' '}
-                    <code className="text-slate-700">{pr.branch}</code>
+                  <div className="mt-0.5 text-xs text-ink-muted">
+                    Job #{pr.id} · {pr.workflow_name} · branch{' '}
+                    <code className="text-ink">{pr.branch}</code>
                   </div>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2">
                 <Link
                   to={`/failures/${pr.id}`}
                   onClick={() => setSelectedJobId(pr.id)}
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="rounded border border-hairline bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:border-[#C8C2B4] hover:bg-recessed"
                 >
-                  Inspect Job
+                  Inspect job
                 </Link>
                 {pr.pr_url && (
                   <a
                     href={pr.pr_url}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3.5 py-1.5 text-xs font-semibold text-teal-700 hover:bg-teal-100"
+                    className="inline-flex items-center gap-1.5 rounded border border-[#C1DEC9] bg-[#EFF6F1] px-3 py-1 text-xs font-semibold text-[#166534] hover:bg-[#E1F0E5]"
                   >
                     View PR <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                   </a>

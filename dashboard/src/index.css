@@ -4,7 +4,15 @@
 
 @layer base {
   html {
-    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    font-family: 'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    background-color: #f6f4ee;
+    color: #191816;
+  }
+
+  h1 {
+    font-family: 'Newsreader', Georgia, serif;
+    letter-spacing: -0.025em;
+    line-height: 1.08;
   }
 
   code,
@@ -23,14 +31,14 @@
   height: 7px;
 }
 ::-webkit-scrollbar-track {
-  background: #f1f5f9;
+  background: #efece4;
 }
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 4px;
+  background: #cfc9bc;
+  border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: #a9a293;
 }
 
 @media (prefers-reduced-motion: reduce) {

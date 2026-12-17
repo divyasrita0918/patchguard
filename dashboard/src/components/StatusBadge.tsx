@@ -1,32 +1,38 @@
 import type { JobStatus } from '../types';
 
-const ACTIVE_STATUSES = new Set<JobStatus>(['RECEIVED', 'ANALYZING', 'PATCHING', 'VALIDATING']);
+const STATUS_LABELS: Record<JobStatus, string> = {
+  RECEIVED: 'Received',
+  ANALYZING: 'Analyzing',
+  PATCHING: 'Patching',
+  VALIDATING: 'Validating',
+  AWAITING_APPROVAL: 'Awaiting approval',
+  APPROVED: 'Approved',
+  REJECTED: 'Rejected',
+  PR_CREATED: 'PR created',
+  FAILED: 'Failed',
+};
 
 const STATUS_STYLES: Record<JobStatus, string> = {
-  RECEIVED: 'bg-slate-100 text-slate-700 border-slate-300',
-  ANALYZING: 'bg-sky-50 text-sky-700 border-sky-200',
-  PATCHING: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-  VALIDATING: 'bg-violet-50 text-violet-700 border-violet-200',
-  AWAITING_APPROVAL: 'bg-amber-50 text-amber-800 border-amber-300',
-  APPROVED: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  REJECTED: 'bg-rose-50 text-rose-700 border-rose-200',
-  PR_CREATED: 'bg-teal-50 text-teal-700 border-teal-200',
-  FAILED: 'bg-red-50 text-red-700 border-red-200',
+  RECEIVED: 'bg-recessed text-ink-muted border-hairline',
+  ANALYZING: 'bg-recessed text-ink border-[#CFC9BC]',
+  PATCHING: 'bg-recessed text-ink border-[#CFC9BC]',
+  VALIDATING: 'bg-recessed text-ink border-[#CFC9BC]',
+  AWAITING_APPROVAL: 'bg-accent-tint text-accent border-[#BFD0F5]',
+  APPROVED: 'bg-accent-tint text-accent border-[#BFD0F5]',
+  REJECTED: 'bg-[#FDF2F4] text-[#9F1239] border-[#F4C7D0]',
+  PR_CREATED: 'bg-[#EFF6F1] text-[#166534] border-[#C1DEC9]',
+  FAILED: 'bg-[#FDF2F4] text-[#9F1239] border-[#F4C7D0]',
 };
 
 export function StatusBadge({ status }: { status: JobStatus }) {
-  const isActive = ACTIVE_STATUSES.has(status);
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-wide ${
+      className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
         STATUS_STYLES[status] || STATUS_STYLES.RECEIVED
       }`}
     >
-      <span
-        className={`h-1.5 w-1.5 rounded-full bg-current ${isActive ? 'animate-pulse' : ''}`}
-        aria-hidden="true"
-      />
-      {status.replace(/_/g, ' ')}
+      <span className="h-1.5 w-1.5 rounded-[1px] bg-current" aria-hidden="true" />
+      {STATUS_LABELS[status] || status.replace(/_/g, ' ')}
     </span>
   );
 }
