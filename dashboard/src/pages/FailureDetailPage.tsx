@@ -1,21 +1,43 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Clock, ExternalLink, Terminal } from 'lucide-react';
+import { Clock, ExternalLink, Loader2, RotateCw, Terminal } from 'lucide-react';
 import { FailurePicker } from '../components/FailurePicker';
 import { StatusBadge } from '../components/StatusBadge';
 import { useFailureDetail, useFailures } from '../hooks/useFailures';
+import { api } from '../services/api';
 
 export function FailureDetailPage() {
   const { id } = useParams();
   const { failures } = useFailures();
   const [selectedId, setSelectedId] = useState<number | null>(id ? Number(id) : null);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
 
   useEffect(() => {
     if (id) setSelectedId(Number(id));
     else if (!selectedId && failures.length > 0) setSelectedId(failures[0].id);
   }, [id, failures, selectedId]);
 
-  const { failure, loading, error } = useFailureDetail(selectedId ?? undefined);
+  const { failure, setFailure, loading, error } = useFailureDetail(selectedId ?? undefined);
+
+  const handleRetry = async () => {
+    if (!failure) return;
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      setFailure(await api.retryFailure(failure.id));
+    } catch (err) {
+      setRetryError(err instanceof Error ? err.message : 'Failed to retry pipeline');
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  const canRetry = failure && (
+    failure.status === 'FAILED' ||
+    failure.status === 'REJECTED' ||
+    failure.sandbox_passed === false
+  );
 
   return (
     <div className="space-y-6">
@@ -83,7 +105,23 @@ export function FailureDetailPage() {
               <Link to="/approval" className="rounded-md bg-emerald-600/20 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-600/30">
                 Review &amp; Approve
               </Link>
+              {canRetry && (
+                <button
+                  type="button"
+                  onClick={handleRetry}
+                  disabled={retrying}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-amber-600/20 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-600/30 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {retrying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCw className="h-3.5 w-3.5" />}
+                  {retrying ? 'Retrying Pipeline...' : 'Retry Pipeline'}
+                </button>
+              )}
             </div>
+            {retryError && (
+              <div className="mt-3 rounded-lg border border-red-500/40 bg-red-950/40 p-3 text-sm text-red-300">
+                {retryError}
+              </div>
+            )}
           </div>
 
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">

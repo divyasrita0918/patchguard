@@ -399,6 +399,83 @@ def get_failure_detail(failure_id: int, db: Session = Depends(get_db)):
     return _to_failure_detail(failure)
 
 
+@router.post("/failures/{failure_id}/retry", response_model=FailureDetailResponse)
+def retry_failure_pipeline(
+    failure_id: int,
+    background_tasks: BackgroundTasks,
+    run_sync: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
+    """Reset a failed, rejected, or awaiting-approval job and rerun its repair pipeline."""
+    failure = db.query(WorkflowFailure).filter(WorkflowFailure.id == failure_id).first()
+    if not failure:
+        raise HTTPException(status_code=404, detail="Workflow failure not found.")
+
+    retryable_statuses = {
+        JobStatus.FAILED,
+        JobStatus.REJECTED,
+        JobStatus.AWAITING_APPROVAL,
+    }
+    if failure.status not in retryable_statuses:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Failure #{failure.id} cannot be retried while in state "
+                f"{failure.status.value}. Retry is allowed only for FAILED, REJECTED, "
+                "or AWAITING_APPROVAL jobs."
+            ),
+        )
+
+    previous_status = failure.status.value
+    failure.status = JobStatus.RECEIVED
+    failure.error_message = None
+    failure.approval_status = "PENDING"
+    failure.approved_by = None
+    failure.approval_comment = None
+    failure.approved_at = None
+
+    # Clear prior run artifacts so a retry cannot display stale validation results.
+    failure.redacted_logs = None
+    failure.secrets_redacted_count = 0
+    failure.diagnosis_json = None
+    failure.doc_references_json = None
+    failure.patch_diff = None
+    failure.before_after_json = None
+    failure.patch_validation_json = None
+    failure.sandbox_result_json = None
+    failure.security_scan_json = None
+
+    db.add(
+        ExecutionHistory(
+            failure_id=failure.id,
+            from_status=previous_status,
+            to_status=JobStatus.RECEIVED.value,
+            stage="MANUAL_RETRY",
+            message=f"Manually restarted the repair pipeline from {previous_status}.",
+            details_json={"run_sync": run_sync},
+        )
+    )
+    db.add(
+        AuditLog(
+            event_type="PIPELINE_RETRIED",
+            actor="user",
+            repository=failure.repository.full_name if failure.repository else None,
+            failure_id=failure.id,
+            details_json={"previous_status": previous_status, "run_sync": run_sync},
+        )
+    )
+    db.commit()
+    db.refresh(failure)
+
+    if run_sync:
+        run_repair_pipeline(failure.id, db_session=db)
+        db.refresh(failure)
+    else:
+        background_tasks.add_task(run_repair_pipeline, failure.id)
+
+    return _to_failure_detail(failure)
+
+
 @router.post("/failures/{failure_id}/approval", response_model=FailureDetailResponse)
 def submit_approval(
     failure_id: int,
