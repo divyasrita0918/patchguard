@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -11,7 +11,16 @@ import {
 } from 'lucide-react';
 import { StatusBadge } from '../components/StatusBadge';
 import { api } from '../services/api';
-import type { DashboardStats, FailureSummary } from '../types';
+import type { DashboardStats, FailureSummary, JobStatus } from '../types';
+
+const POLL_INTERVAL_MS = 3000;
+
+const ACTIVE_STATUSES: ReadonlySet<JobStatus> = new Set([
+  'RECEIVED',
+  'ANALYZING',
+  'PATCHING',
+  'VALIDATING',
+]);
 
 export function OverviewPage() {
   const navigate = useNavigate();
@@ -21,23 +30,65 @@ export function OverviewPage() {
   const [triggering, setTriggering] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadData = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [s, f] = await Promise.all([api.getStats(), api.listFailures()]);
-      setStats(s);
-      setRecent(f.slice(0, 6));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load dashboard overview');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const mountedRef = useRef(false);
+  const activeRequestsRef = useRef(0);
+  const requestSeqRef = useRef(0);
 
   useEffect(() => {
-    loadData();
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
+
+  const fetchData = useCallback(async (background: boolean) => {
+    // Skip overlapping background ticks if a request is already in flight.
+    if (background && activeRequestsRef.current > 0) return;
+
+    const seq = ++requestSeqRef.current;
+    activeRequestsRef.current += 1;
+
+    if (!background) {
+      setLoading(true);
+      setError(null);
+    }
+
+    try {
+      const [s, f] = await Promise.all([api.getStats(), api.listFailures()]);
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
+      setStats(s);
+      setRecent(f.slice(0, 6));
+      setError(null);
+    } catch (err) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
+      setError(err instanceof Error ? err.message : 'Failed to load dashboard overview');
+    } finally {
+      activeRequestsRef.current -= 1;
+      if (!background && mountedRef.current && seq === requestSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  const loadData = useCallback(() => fetchData(false), [fetchData]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const hasActiveRecent = recent.some((f) => ACTIVE_STATUSES.has(f.status));
+
+  useEffect(() => {
+    if (!hasActiveRecent) return;
+
+    const intervalId = window.setInterval(() => {
+      void fetchData(true);
+    }, POLL_INTERVAL_MS);
+
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [hasActiveRecent, fetchData]);
 
   const handleTriggerDemo = async () => {
     setTriggering(true);
