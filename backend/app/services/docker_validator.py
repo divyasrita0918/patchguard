@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -17,9 +18,18 @@ from app.services.security_scanner import redact_secrets, run_pip_audit
 
 logger = logging.getLogger(__name__)
 
+_DOCKER_STATUS_CACHE: tuple[float, bool] | None = None
+_DOCKER_STATUS_TTL_SECONDS = 20.0
 
-def is_docker_available() -> bool:
-    """Return True if Docker CLI and daemon are reachable."""
+
+def is_docker_available(use_cache: bool = True) -> bool:
+    """Return True if Docker CLI and daemon are reachable (short TTL cache for UI status)."""
+    global _DOCKER_STATUS_CACHE
+    now = time.monotonic()
+    if use_cache and _DOCKER_STATUS_CACHE is not None:
+        ts, cached_val = _DOCKER_STATUS_CACHE
+        if (now - ts) < _DOCKER_STATUS_TTL_SECONDS:
+            return cached_val
     try:
         proc = subprocess.run(
             ["docker", "info", "--format", "{{.ServerVersion}}"],
@@ -27,9 +37,11 @@ def is_docker_available() -> bool:
             text=True,
             timeout=5,
         )
-        return proc.returncode == 0
+        ok = proc.returncode == 0
     except Exception:
-        return False
+        ok = False
+    _DOCKER_STATUS_CACHE = (now, ok)
+    return ok
 
 
 def apply_unified_diff_to_dir(target_dir: Path, patch_diff: str) -> List[str]:
@@ -135,7 +147,7 @@ def validate_patch_in_sandbox(
         # Apply patch only to patched_dir
         applied_files = apply_unified_diff_to_dir(patched_dir, patch_diff)
 
-        docker_ok = settings.DOCKER_ENABLED and is_docker_available()
+        docker_ok = settings.DOCKER_ENABLED and is_docker_available(use_cache=False)
         image_ready = docker_ok and _docker_image_exists(settings.SANDBOX_IMAGE)
         fallback_reason: str | None = None
 

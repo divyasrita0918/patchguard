@@ -4,6 +4,7 @@ import ast
 import difflib
 import logging
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -185,7 +186,30 @@ def _discover_local_imports(repo_dir: Path, source_file: Path) -> List[str]:
     return resolved
 
 
-def _read_affected_files(repo_dir: Path, affected_files: List[str]) -> str:
+def _extract_test_paths_from_logs(repo_dir: Path, logs: str) -> List[str]:
+    """Extract failing test file paths referenced in CI/sandbox logs that exist inside repo_dir."""
+    if not logs:
+        return []
+    repo_root = repo_dir.resolve()
+    candidates: List[str] = []
+    for match in re.findall(
+        r"(?:FAILED|ERROR)\s+([A-Za-z0-9_./\\-]+\.py)::|([A-Za-z0-9_./\\-]*tests/[A-Za-z0-9_./\\-]+\.py)",
+        logs,
+    ):
+        raw = match[0] or match[1]
+        cleaned = raw.replace("\\", "/").lstrip("/")
+        if cleaned and ".." not in cleaned.split("/"):
+            candidates.append(cleaned)
+
+    found: List[str] = []
+    for rel in dict.fromkeys(candidates):
+        target = (repo_dir / rel).resolve()
+        if target.is_relative_to(repo_root) and target.is_file():
+            found.append(target.relative_to(repo_root).as_posix())
+    return found
+
+
+def _read_affected_files(repo_dir: Path, affected_files: List[str], logs: str = "") -> str:
     repo_root = repo_dir.resolve()
     initial_paths: List[str] = []
     for rel_path in dict.fromkeys(affected_files):
@@ -201,6 +225,10 @@ def _read_affected_files(repo_dir: Path, affected_files: List[str]) -> str:
                 if imp not in expanded_paths:
                     expanded_paths.append(imp)
 
+    for test_path in _extract_test_paths_from_logs(repo_dir, logs):
+        if test_path not in expanded_paths:
+            expanded_paths.append(test_path)
+
     # Show implementation files before test files so the patcher never runs out of context on targets.
     ordered_paths = [p for p in expanded_paths if not p.startswith("tests/")] + [
         p for p in expanded_paths if p.startswith("tests/")
@@ -209,13 +237,15 @@ def _read_affected_files(repo_dir: Path, affected_files: List[str]) -> str:
     snippets: List[str] = []
     total_chars = 0
     for cleaned in ordered_paths:
-        if len(snippets) >= 10 or total_chars >= 24000:
+        if len(snippets) >= 40 or total_chars >= 48000:
             break
         target = (repo_dir / cleaned).resolve()
         if not target.is_relative_to(repo_root) or not target.is_file():
             continue
-        remaining = min(6000, 24000 - total_chars)
+        remaining = min(6000, 48000 - total_chars)
         content = target.read_text(encoding="utf-8", errors="replace")[:remaining]
+        if not content.strip():
+            continue
         snippets.append(f"=== FILE: {cleaned} ===\n{content}")
         total_chars += len(content)
     return "\n\n".join(snippets)
@@ -232,9 +262,9 @@ def _invoke_openai_compatible_patcher(
     timeout: int,
 ) -> str:
     """Use an OpenAI-compatible API (DeepSeek / Darkbloom) to generate a minimal unified diff."""
-    files_context = _read_affected_files(repo_dir, diagnosis.get("affected_files", []))
+    files_context = _read_affected_files(repo_dir, diagnosis.get("affected_files", []), logs=logs)
     docs_text = "\n".join(f"- {d.get('title')}: {d.get('url')}" for d in doc_references[:3])
-    focused_logs = extract_error_focused_logs(logs, max_chars=4000)
+    focused_logs = extract_error_focused_logs(logs, max_chars=12000)
     prompt = (
         "You are PatchGuard's automated code repair engine.\n"
         "Output ONLY a valid unified diff (starting with `--- a/...` and `+++ b/...`) with exact line counts.\n"
@@ -258,7 +288,7 @@ def _invoke_openai_compatible_patcher(
             {"role": "user", "content": prompt},
         ],
         "temperature": 0.1,
-        "max_tokens": 2048,
+        "max_tokens": 4096,
     }
     with httpx.Client(timeout=timeout) as client:
         resp = client.post(url, headers=headers, json=payload)
@@ -281,9 +311,9 @@ def _invoke_gemini_patcher(
     timeout: int,
 ) -> str:
     """Use Google Gemini API to generate a minimal unified diff from diagnosis and source files."""
-    files_context = _read_affected_files(repo_dir, diagnosis.get("affected_files", []))
+    files_context = _read_affected_files(repo_dir, diagnosis.get("affected_files", []), logs=logs)
     docs_text = "\n".join(f"- {d.get('title')}: {d.get('url')}" for d in doc_references[:3])
-    focused_logs = extract_error_focused_logs(logs, max_chars=4000)
+    focused_logs = extract_error_focused_logs(logs, max_chars=12000)
     prompt = (
         "You are PatchGuard's automated code repair engine.\n"
         "Output ONLY a valid unified diff (starting with `--- a/...` and `+++ b/...`) with exact line counts.\n"
@@ -327,7 +357,7 @@ def _invoke_claude_cli(
 ) -> str:
     """Invoke Claude Code CLI in non-interactive print mode to produce a unified diff."""
     docs_text = "\n".join(f"- {d.get('title')}: {d.get('url')}" for d in doc_references[:3])
-    focused_logs = extract_error_focused_logs(logs, max_chars=4000)
+    focused_logs = extract_error_focused_logs(logs, max_chars=12000)
     prompt = (
         "You are PatchGuard's automated code repair agent. "
         "Generate ONLY a minimal, valid unified diff (git diff format starting with `diff --git` or `--- a/`). "

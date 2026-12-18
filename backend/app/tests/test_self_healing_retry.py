@@ -1,7 +1,8 @@
-"""Unit tests for the 1-attempt self-healing sandbox retry loop."""
+"""Unit tests for the self-healing sandbox retry loop (up to MAX_SANDBOX_RETRIES)."""
 
 from unittest.mock import patch
 
+from app.config import get_settings
 from app.models.models import ExecutionHistory, JobStatus, Repository, WorkflowFailure
 from app.workers.pipeline_worker import run_repair_pipeline
 
@@ -104,7 +105,9 @@ def test_self_healing_retry_succeeds_on_second_attempt(db_session):
     assert "SANDBOX_RETRY" in stages
 
 
-def test_self_healing_retries_at_most_once(db_session):
+def test_self_healing_retries_up_to_four_times(db_session, monkeypatch):
+    monkeypatch.setenv("MAX_SANDBOX_RETRIES", "4")
+    get_settings.cache_clear()
     failure = _create_failure(db_session, "retry-run-2")
 
     fail_sandbox = {
@@ -115,24 +118,95 @@ def test_self_healing_retries_at_most_once(db_session):
         "pip_audit": {"executed": True, "passed": True, "vulnerabilities": [], "vulnerability_count": 0, "summary": "ok"},
     }
 
-    with (
-        patch("app.workers.pipeline_worker.retrieve_workflow_logs", return_value=("AssertionError", 0, "demo")),
-        patch("app.workers.pipeline_worker.analyze_failure_with_gemini", return_value={
-            "mode": "demo_adapter",
-            "error_classification": "TEST_FAILURE",
-            "root_cause": "Wrong sign",
-            "affected_files": ["app/calculator.py"],
-            "search_keywords": ["pytest"],
-        }),
-        patch("app.workers.pipeline_worker.search_documentation", return_value=[]),
-        patch("app.workers.pipeline_worker.generate_patch_with_claude", return_value={"mode": "mock", "patch_diff": BAD_DIFF}) as mock_patcher,
-        patch("app.workers.pipeline_worker.validate_patch_in_sandbox", return_value=fail_sandbox) as mock_sandbox,
-        patch("app.workers.pipeline_worker.run_security_scan", return_value={"passed": True, "checks": []}),
-    ):
-        run_repair_pipeline(failure.id, db_session=db_session)
+    bad_diffs = [
+        {"mode": "mock", "patch_diff": BAD_DIFF.replace("1.0", f"{i}.0")}
+        for i in range(1, 7)
+    ]
 
-    db_session.refresh(failure)
-    assert failure.status == JobStatus.AWAITING_APPROVAL
-    assert failure.sandbox_result_json["passed"] is False
-    assert mock_patcher.call_count == 2
-    assert mock_sandbox.call_count == 2
+    try:
+        with (
+            patch("app.workers.pipeline_worker.retrieve_workflow_logs", return_value=("AssertionError", 0, "demo")),
+            patch("app.workers.pipeline_worker.analyze_failure_with_gemini", return_value={
+                "mode": "demo_adapter",
+                "error_classification": "TEST_FAILURE",
+                "root_cause": "Wrong sign",
+                "affected_files": ["app/calculator.py"],
+                "search_keywords": ["pytest"],
+            }),
+            patch("app.workers.pipeline_worker.search_documentation", return_value=[]),
+            patch("app.workers.pipeline_worker.generate_patch_with_claude", side_effect=bad_diffs) as mock_patcher,
+            patch("app.workers.pipeline_worker.validate_patch_in_sandbox", return_value=fail_sandbox) as mock_sandbox,
+            patch("app.workers.pipeline_worker.run_security_scan", return_value={"passed": True, "checks": []}),
+        ):
+            run_repair_pipeline(failure.id, db_session=db_session)
+
+        db_session.refresh(failure)
+        assert failure.status == JobStatus.AWAITING_APPROVAL
+        assert failure.sandbox_result_json["passed"] is False
+        assert mock_patcher.call_count == 5
+        assert mock_sandbox.call_count == 5
+
+        retry_stages = [
+            h for h in db_session.query(ExecutionHistory).filter(ExecutionHistory.failure_id == failure.id).all()
+            if h.stage == "SANDBOX_RETRY"
+        ]
+        assert len(retry_stages) == 4
+    finally:
+        monkeypatch.delenv("MAX_SANDBOX_RETRIES", raising=False)
+        get_settings.cache_clear()
+
+
+def test_self_healing_stops_early_when_third_attempt_passes(db_session, monkeypatch):
+    monkeypatch.setenv("MAX_SANDBOX_RETRIES", "4")
+    get_settings.cache_clear()
+    failure = _create_failure(db_session, "retry-run-3")
+
+    fail_sandbox = {
+        "execution_mode": "docker_sandbox",
+        "passed": False,
+        "baseline": {"exit_code": 1, "passed": False, "output": "FAILED", "timed_out": False},
+        "patched": {"exit_code": 1, "passed": False, "output": "STILL FAILING", "timed_out": False},
+        "pip_audit": {"executed": True, "passed": True, "vulnerabilities": [], "vulnerability_count": 0, "summary": "ok"},
+    }
+    pass_sandbox = {
+        "execution_mode": "docker_sandbox",
+        "passed": True,
+        "baseline": {"exit_code": 1, "passed": False, "output": "FAILED", "timed_out": False},
+        "patched": {"exit_code": 0, "passed": True, "output": "4 passed", "timed_out": False},
+        "pip_audit": {"executed": True, "passed": True, "vulnerabilities": [], "vulnerability_count": 0, "summary": "ok"},
+    }
+
+    try:
+        with (
+            patch("app.workers.pipeline_worker.retrieve_workflow_logs", return_value=("AssertionError", 0, "demo")),
+            patch("app.workers.pipeline_worker.analyze_failure_with_gemini", return_value={
+                "mode": "demo_adapter",
+                "error_classification": "TEST_FAILURE",
+                "root_cause": "Wrong sign",
+                "affected_files": ["app/calculator.py"],
+                "search_keywords": ["pytest"],
+            }),
+            patch("app.workers.pipeline_worker.search_documentation", return_value=[]),
+            patch("app.workers.pipeline_worker.generate_patch_with_claude", side_effect=[
+                {"mode": "mock", "patch_diff": BAD_DIFF},
+                {"mode": "mock", "patch_diff": BAD_DIFF.replace("1.0", "2.0")},
+                {"mode": "mock", "patch_diff": GOOD_DIFF},
+            ]) as mock_patcher,
+            patch("app.workers.pipeline_worker.validate_patch_in_sandbox", side_effect=[
+                fail_sandbox,
+                fail_sandbox,
+                pass_sandbox,
+            ]) as mock_sandbox,
+            patch("app.workers.pipeline_worker.run_security_scan", return_value={"passed": True, "checks": []}),
+        ):
+            run_repair_pipeline(failure.id, db_session=db_session)
+
+        db_session.refresh(failure)
+        assert failure.status == JobStatus.AWAITING_APPROVAL
+        assert failure.sandbox_result_json["passed"] is True
+        assert failure.patch_diff == GOOD_DIFF
+        assert mock_patcher.call_count == 3
+        assert mock_sandbox.call_count == 3
+    finally:
+        monkeypatch.delenv("MAX_SANDBOX_RETRIES", raising=False)
+        get_settings.cache_clear()

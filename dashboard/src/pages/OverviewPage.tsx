@@ -16,13 +16,24 @@ const ACTIVE_STATUSES: ReadonlySet<JobStatus> = new Set([
   'APPROVED',
 ]);
 
+interface OverviewCache {
+  stats: DashboardStats;
+  status: SystemStatus | null;
+  recent: FailureSummary[];
+  awaitingList: FailureSummary[];
+}
+
+let overviewCache: OverviewCache | null = null;
+
 export function OverviewPage() {
   const { setSelectedJobId } = useSelectedJob();
-  const [stats, setStats] = useState<DashboardStats | null>(null);
-  const [status, setStatus] = useState<SystemStatus | null>(null);
-  const [recent, setRecent] = useState<FailureSummary[]>([]);
-  const [awaitingList, setAwaitingList] = useState<FailureSummary[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [stats, setStats] = useState<DashboardStats | null>(() => overviewCache?.stats ?? null);
+  const [status, setStatus] = useState<SystemStatus | null>(() => overviewCache?.status ?? null);
+  const [recent, setRecent] = useState<FailureSummary[]>(() => overviewCache?.recent ?? []);
+  const [awaitingList, setAwaitingList] = useState<FailureSummary[]>(
+    () => overviewCache?.awaitingList ?? [],
+  );
+  const [loading, setLoading] = useState(() => overviewCache === null);
   const [runningDemo, setRunningDemo] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -37,7 +48,7 @@ export function OverviewPage() {
     };
   }, []);
 
-  const fetchData = useCallback(async (background: boolean) => {
+  const fetchData = useCallback(async (background: boolean, refreshStatus = false) => {
     if (background && activeRequestsRef.current > 0) return;
 
     const seq = ++requestSeqRef.current;
@@ -49,12 +60,25 @@ export function OverviewPage() {
     }
 
     try {
-      const [s, f, st] = await Promise.all([api.getStats(), api.listFailures(), api.getStatus()]);
+      const needsStatus = refreshStatus || overviewCache?.status == null;
+      const [s, f, st] = await Promise.all([
+        api.getStats(),
+        api.listFailures(),
+        needsStatus ? api.getStatus() : Promise.resolve(overviewCache?.status ?? null),
+      ]);
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
+      const nextRecent = f.slice(0, 5);
+      const nextAwaiting = f.filter((item) => item.status === 'AWAITING_APPROVAL').slice(0, 4);
+      overviewCache = {
+        stats: s,
+        status: st,
+        recent: nextRecent,
+        awaitingList: nextAwaiting,
+      };
       setStats(s);
       setStatus(st);
-      setRecent(f.slice(0, 5));
-      setAwaitingList(f.filter((item) => item.status === 'AWAITING_APPROVAL').slice(0, 4));
+      setRecent(nextRecent);
+      setAwaitingList(nextAwaiting);
       setError(null);
     } catch (err) {
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
@@ -67,7 +91,7 @@ export function OverviewPage() {
     }
   }, []);
 
-  const loadData = useCallback(() => fetchData(false), [fetchData]);
+  const loadData = useCallback(() => fetchData(false, true), [fetchData]);
 
   const handleRunDemo = async () => {
     setRunningDemo(true);
@@ -75,7 +99,7 @@ export function OverviewPage() {
     try {
       const created = await api.triggerDemo(false);
       setSelectedJobId(created.id);
-      await fetchData(false);
+      await fetchData(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to trigger sample repo demo');
     } finally {
@@ -84,8 +108,8 @@ export function OverviewPage() {
   };
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    void fetchData(overviewCache !== null);
+  }, [fetchData]);
 
   const hasActiveRecent = recent.some((f) => ACTIVE_STATUSES.has(f.status));
 

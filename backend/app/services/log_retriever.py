@@ -29,6 +29,7 @@ ERROR_ANCHOR_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(r"Process completed with exit code [1-9]\d*"),
 )
 STEP_HEADER_PATTERN = re.compile(r"^===\s+.+\s+===$")
+GHA_TIMESTAMP_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+")
 
 
 def retrieve_workflow_logs(
@@ -110,7 +111,8 @@ def extract_error_focused_logs(
     if len(logs) <= max_chars:
         return logs
 
-    lines = logs.splitlines()
+    raw_lines = logs.splitlines()
+    lines = [GHA_TIMESTAMP_PATTERN.sub("", line) for line in raw_lines]
     anchor_indices = [
         idx
         for idx, line in enumerate(lines)
@@ -128,9 +130,20 @@ def extract_error_focused_logs(
             current_header = idx
         nearest_header[idx] = current_header
 
-    # Build and merge overlapping or nearly-adjacent context windows
+    # Exclude non-informative GitHub Actions runner bootstrap noise at the end when choosing tail
+    sys_header_idx = next(
+        (idx for idx, line in enumerate(lines) if "=== " in line and "system.txt ===" in line),
+        None,
+    )
+    tail_source_lines = lines[:sys_header_idx] if sys_header_idx is not None and sys_header_idx > 0 else lines
+    tail_source = "\n".join(tail_source_lines)
+
+    # Build and merge overlapping or nearly-adjacent context windows (stopping before system.txt bootstrap noise)
+    max_window_end = (sys_header_idx - 1) if sys_header_idx is not None and sys_header_idx > 0 else len(lines) - 1
     raw_windows = [
-        (max(0, idx - context_before), min(len(lines) - 1, idx + context_after))
+        (max(0, idx - context_before), min(max_window_end if idx < sys_header_idx else len(lines) - 1, idx + context_after))
+        if sys_header_idx is not None
+        else (max(0, idx - context_before), min(len(lines) - 1, idx + context_after))
         for idx in anchor_indices
     ]
     merged: List[Tuple[int, int]] = []
@@ -174,11 +187,11 @@ def extract_error_focused_logs(
     extracted = "".join(chunks)
 
     # Append tail summary if the final lines were not already captured in the last window
-    if last_covered_line < len(lines) - 1 and tail_budget > 100:
+    if last_covered_line < len(tail_source_lines) - 1 and tail_budget > 100:
         tail_sep = "\n... [log tail] ...\n"
         avail_tail = min(tail_budget, max_chars - len(extracted)) - len(tail_sep)
         if avail_tail > 80:
-            tail_slice = logs[-avail_tail:]
+            tail_slice = tail_source[-avail_tail:]
             nl = tail_slice.find("\n")
             if nl != -1 and nl < len(tail_slice) - 1:
                 tail_slice = tail_slice[nl + 1 :]

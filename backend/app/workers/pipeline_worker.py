@@ -1,6 +1,7 @@
 """Background pipeline orchestrator for PatchGuard repair jobs."""
 
 import asyncio
+import difflib
 import logging
 import os
 import shutil
@@ -14,7 +15,7 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.models.models import AuditLog, ExecutionHistory, JobStatus, Repository, WorkflowFailure
 from app.services.claude_patcher import generate_patch_with_claude
-from app.services.docker_validator import validate_patch_in_sandbox
+from app.services.docker_validator import apply_unified_diff_to_dir, validate_patch_in_sandbox
 from app.services.documentation_search import search_documentation
 from app.services.gemini_analyzer import analyze_failure_with_gemini
 from app.services.github_client import GitHubAPIError, GitHubClient
@@ -118,7 +119,7 @@ def run_repair_pipeline(failure_id: int, db_session: Optional[Session] = None) -
             repo_dir=repo_dir,
             diagnosis=diagnosis,
             doc_references=docs,
-            logs=extract_error_focused_logs(logs, max_chars=4000),
+            logs=extract_error_focused_logs(logs, max_chars=12000),
             is_demo=failure.is_demo,
         )
         failure.patch_diff = patch_result.get("patch_diff", "")
@@ -169,13 +170,20 @@ def run_repair_pipeline(failure_id: int, db_session: Optional[Session] = None) -
         sandbox_res = validate_patch_in_sandbox(repo_dir, failure.patch_diff or "")
         failure.sandbox_result_json = sandbox_res
 
-        # 1-attempt self-healing retry if initial patch failed sandbox pytest
-        if not sandbox_res.get("passed"):
+        # Self-healing retry loop (up to MAX_SANDBOX_RETRIES attempts) if sandbox pytest fails
+        max_sandbox_retries = max(0, settings.MAX_SANDBOX_RETRIES)
+        for retry_attempt in range(1, max_sandbox_retries + 1):
+            if sandbox_res.get("passed"):
+                break
+
             sandbox_err = (sandbox_res.get("patched") or {}).get("output", "")
+            focused_err = extract_error_focused_logs(sandbox_err, max_chars=9000)
             retry_logs = (
-                f"=== PREVIOUS PATCH FAILED SANDBOX PYTEST ===\n"
-                f"Sandbox Output:\n{sandbox_err[-2400:]}\n"
-                f"Previous Patch:\n{failure.patch_diff[:1400]}"
+                f"=== PREVIOUS PATCH FAILED SANDBOX PYTEST (RETRY {retry_attempt}/{max_sandbox_retries}) ===\n"
+                f"The repository files shown below ALREADY include the previous patch.\n"
+                f"Emit ONLY a minimal unified diff fixing the remaining failing tests (match exact exception messages/assertions in tests).\n"
+                f"Sandbox Output:\n{focused_err}\n"
+                f"Previous Patch:\n{(failure.patch_diff or '')[:3000]}"
             )
             db.add(
                 ExecutionHistory(
@@ -183,27 +191,69 @@ def run_repair_pipeline(failure_id: int, db_session: Optional[Session] = None) -
                     from_status=JobStatus.VALIDATING.value,
                     to_status=JobStatus.VALIDATING.value,
                     stage="SANDBOX_RETRY",
-                    message="Initial patch failed sandbox tests; retrying patch generation once with sandbox feedback.",
+                    message=(
+                        f"Patch failed sandbox tests; running self-healing retry "
+                        f"{retry_attempt}/{max_sandbox_retries}."
+                    ),
                 )
             )
             db.commit()
 
-            retry_patch = generate_patch_with_claude(
-                repo_dir=repo_dir,
-                diagnosis=diagnosis,
-                doc_references=docs,
-                logs=retry_logs,
-                is_demo=failure.is_demo,
-            )
-            retry_diff = retry_patch.get("patch_diff", "")
-            retry_diff, retry_val = prepare_with_retry(retry_diff)
-            if retry_val.get("valid"):
+            retry_dir: Optional[Path] = None
+            try:
+                retry_dir = Path(tempfile.mkdtemp(prefix="pg_retry_"))
+                patched_workspace = retry_dir / "patched"
+                shutil.copytree(
+                    repo_dir,
+                    patched_workspace,
+                    ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv", "venv"),
+                )
+                try:
+                    initial_files = apply_unified_diff_to_dir(patched_workspace, failure.patch_diff or "")
+                    can_incremental = True
+                except Exception:
+                    initial_files = []
+                    can_incremental = False
+
+                retry_patch = generate_patch_with_claude(
+                    repo_dir=patched_workspace if can_incremental else repo_dir,
+                    diagnosis=diagnosis,
+                    doc_references=docs,
+                    logs=retry_logs,
+                    is_demo=failure.is_demo,
+                )
+                retry_raw = retry_patch.get("patch_diff", "")
+
+                # Prefer incremental diff on top of patched_workspace; fall back to full diff on repo_dir.
+                inc_diff, inc_val = (
+                    prepare_patch(retry_raw, patched_workspace)
+                    if can_incremental
+                    else (retry_raw, {"valid": False, "errors": []})
+                )
+                if inc_val.get("valid"):
+                    inc_files = apply_unified_diff_to_dir(patched_workspace, inc_diff)
+                    merged_diff = _build_combined_diff(
+                        repo_dir,
+                        patched_workspace,
+                        list(dict.fromkeys(initial_files + inc_files)),
+                    )
+                    retry_diff, retry_val = prepare_patch(merged_diff, repo_dir)
+                else:
+                    retry_diff, retry_val = prepare_with_retry(retry_raw)
+            finally:
+                if retry_dir and retry_dir.exists():
+                    shutil.rmtree(retry_dir, ignore_errors=True)
+
+            if retry_val.get("valid") and retry_diff != (failure.patch_diff or ""):
                 retry_sandbox = validate_patch_in_sandbox(repo_dir, retry_diff)
-                failure.patch_diff = retry_diff
-                failure.patch_validation_json = retry_val
-                failure.before_after_json = retry_val.get("before_after", [])
-                failure.sandbox_result_json = retry_sandbox
-                sandbox_res = retry_sandbox
+                initial_passed_count = ((sandbox_res.get("health_comparison") or {}).get("after_passed") or 0)
+                retry_passed_count = ((retry_sandbox.get("health_comparison") or {}).get("after_passed") or 0)
+                if retry_sandbox.get("passed") or retry_passed_count >= initial_passed_count:
+                    failure.patch_diff = retry_diff
+                    failure.patch_validation_json = retry_val
+                    failure.before_after_json = retry_val.get("before_after", [])
+                    failure.sandbox_result_json = retry_sandbox
+                    sandbox_res = retry_sandbox
 
         sec_scan = run_security_scan(
             repo_dir=repo_dir,
@@ -242,6 +292,42 @@ def run_repair_pipeline(failure_id: int, db_session: Optional[Session] = None) -
             shutil.rmtree(temp_workspace, ignore_errors=True)
         if owns_session:
             db.close()
+
+
+def _build_combined_diff(orig_dir: Path, patched_dir: Path, rel_paths: List[str]) -> str:
+    """Compute a unified diff from orig_dir to patched_dir across all touched files."""
+    sections: List[str] = []
+    orig_root = orig_dir.resolve()
+    patched_root = patched_dir.resolve()
+    for rel_path in rel_paths:
+        orig_file = (orig_dir / rel_path).resolve()
+        patched_file = (patched_dir / rel_path).resolve()
+        if not orig_file.is_relative_to(orig_root) or not patched_file.is_relative_to(patched_root):
+            continue
+        orig_lines = (
+            orig_file.read_text(encoding="utf-8").splitlines(keepends=True)
+            if orig_file.is_file()
+            else []
+        )
+        patched_lines = (
+            patched_file.read_text(encoding="utf-8").splitlines(keepends=True)
+            if patched_file.is_file()
+            else []
+        )
+        if orig_lines == patched_lines:
+            continue
+        fromfile = f"a/{rel_path}" if orig_file.is_file() else "/dev/null"
+        tofile = f"b/{rel_path}" if patched_file.is_file() else "/dev/null"
+        sections.extend(
+            difflib.unified_diff(
+                orig_lines,
+                patched_lines,
+                fromfile=fromfile,
+                tofile=tofile,
+                n=3,
+            )
+        )
+    return "".join(sections)
 
 
 def _resolve_repo_workspace(

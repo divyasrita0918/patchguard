@@ -33,10 +33,10 @@ def test_fourteen_repeated_noops_trigger_regeneration(tmp_path):
 
 
 def test_distinct_files_still_limited(tmp_path):
-    diff = "".join(f"--- a/{i}.py\n+++ b/{i}.py\n@@ -1 +1 @@\n-old\n+new\n" for i in range(14))
+    diff = "".join(f"--- a/{i}.py\n+++ b/{i}.py\n@@ -1 +1 @@\n-old\n+new\n" for i in range(22))
     _, report = prepare_patch(diff, tmp_path)
     assert not report["valid"]
-    assert "14 files" in report["errors"][0]
+    assert "22 files" in report["errors"][0]
 
 
 def test_remote_source_uses_requested_ref(tmp_path, monkeypatch):

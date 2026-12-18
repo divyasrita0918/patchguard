@@ -53,7 +53,8 @@ class Settings(BaseSettings):
     ALLOWED_REPOSITORIES: str = ""  # Comma-separated owner/repo list; empty means allow connected repos
     ALLOW_DEMO_MODE: bool = True
     MAX_PATCH_LINES: int = 300
-    MAX_PATCH_FILES: int = 10
+    MAX_PATCH_FILES: int = 20
+    MAX_SANDBOX_RETRIES: int = 4
 
     # Docker Sandbox
     SANDBOX_IMAGE: str = "patchguard-sandbox:latest"

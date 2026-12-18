@@ -705,3 +705,124 @@ def test_pr_creator_generates_unique_branch_when_ref_exists(db_session, monkeypa
     finally:
         monkeypatch.delenv("GITHUB_TOKEN", raising=False)
         get_settings.cache_clear()
+
+
+def test_extract_error_focused_logs_handles_gha_timestamps_and_ignores_system_txt():
+    setup = "\n".join(f"2026-12-18T09:38:01.0000000Z Collecting pkg-{i}" for i in range(250))
+    pytest_block = (
+        "=== test-and-security-scan/6_Run pytest.txt ===\n"
+        "2026-12-18T09:38:40.1000000Z FAILED tests/test_billing.py::test_format_total - TypeError\n"
+        "2026-12-18T09:38:40.2000000Z FAILED tests/test_utils.py::test_is_valid_email - AssertionError\n"
+        "2026-12-18T09:38:40.3000000Z === short test summary info ===\n"
+        "2026-12-18T09:38:40.4000000Z FAILED tests/test_utils.py::test_is_valid_email\n"
+    )
+    sys_noise = "=== test-and-security-scan/system.txt ===\n" + "\n".join(
+        f"2026-12-18T09:38:50.0000000Z Runner metadata line {i}" for i in range(250)
+    )
+    full = f"{setup}\n{pytest_block}\n{sys_noise}"
+
+    extracted = extract_error_focused_logs(full, max_chars=4000)
+    assert "FAILED tests/test_billing.py::test_format_total" in extracted
+    assert "=== short test summary info ===" in extracted
+    assert "Runner metadata line" not in extracted
+
+
+def test_read_affected_files_includes_failing_test_files_from_logs(tmp_path):
+    from app.services.claude_patcher import _read_affected_files
+
+    (tmp_path / "app.py").write_text("def divide(a, b):\n    return a / b\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_app.py").write_text(
+        'import pytest\nfrom app import divide\n\ndef test_zero():\n    with pytest.raises(ValueError, match="Cannot divide by zero"):\n        divide(1, 0)\n',
+        encoding="utf-8",
+    )
+
+    logs = "FAILED tests/test_app.py::test_zero - ZeroDivisionError: division by zero\n"
+    ctx = _read_affected_files(tmp_path, ["app.py"], logs=logs)
+    assert "=== FILE: app.py ===" in ctx
+    assert "=== FILE: tests/test_app.py ===" in ctx
+    assert 'match="Cannot divide by zero"' in ctx
+    assert ctx.index("=== FILE: app.py ===") < ctx.index("=== FILE: tests/test_app.py ===")
+
+
+def test_sandbox_retry_merges_incremental_fix_on_patched_workspace(db_session, tmp_path):
+    from app.workers.pipeline_worker import run_repair_pipeline
+
+    (tmp_path / "app.py").write_text("def divide(a, b):\n    return a / b\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_app.py").write_text(
+        'import pytest\nfrom app import divide\n\ndef test_ok():\n    assert divide(4, 2) == 2\n\ndef test_zero():\n    with pytest.raises(ValueError, match="Cannot divide by zero"):\n        divide(1, 0)\n',
+        encoding="utf-8",
+    )
+
+    repo = Repository(
+        full_name="acme/inc-retry",
+        owner="acme",
+        name="inc-retry",
+        default_branch="main",
+        language="Python",
+        local_path=str(tmp_path),
+    )
+    db_session.add(repo)
+    db_session.flush()
+    failure = WorkflowFailure(
+        repository_id=repo.id,
+        github_run_id="inc-retry-1",
+        workflow_name="CI",
+        branch="main",
+        commit_sha="1234567890abcdef",
+        status=JobStatus.RECEIVED,
+        is_demo=False,
+    )
+    db_session.add(failure)
+    db_session.commit()
+
+    attempt1_diff = (
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1,2 +1,4 @@\n"
+        " def divide(a, b):\n"
+        "+    if b == 0:\n"
+        "+        raise ValueError(\"cannot divide by zero\")\n"
+        "     return a / b\n"
+    )
+    attempt2_incremental_diff = (
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1,4 +1,4 @@\n"
+        " def divide(a, b):\n"
+        "     if b == 0:\n"
+        "-        raise ValueError(\"cannot divide by zero\")\n"
+        "+        raise ValueError(\"Cannot divide by zero\")\n"
+        "     return a / b\n"
+    )
+
+    seen_retry_source = []
+
+    def fake_patcher(repo_dir, diagnosis, doc_references, logs, is_demo=False):
+        content = (repo_dir / "app.py").read_text(encoding="utf-8")
+        if "cannot divide by zero" in content:
+            seen_retry_source.append(content)
+            return {"mode": "mock", "patch_diff": attempt2_incremental_diff}
+        return {"mode": "mock", "patch_diff": attempt1_diff}
+
+    with (
+        patch("app.workers.pipeline_worker.retrieve_workflow_logs", return_value=("ZeroDivisionError", 0, "local")),
+        patch("app.workers.pipeline_worker.analyze_failure_with_gemini", return_value={
+            "mode": "mock",
+            "error_classification": "TEST_FAILURE",
+            "root_cause": "Missing zero check",
+            "affected_files": ["app.py"],
+            "search_keywords": ["pytest"],
+        }),
+        patch("app.workers.pipeline_worker.search_documentation", return_value=[]),
+        patch("app.workers.pipeline_worker.generate_patch_with_claude", side_effect=fake_patcher),
+    ):
+        run_repair_pipeline(failure.id, db_session=db_session)
+
+    db_session.refresh(failure)
+    assert len(seen_retry_source) == 1
+    assert failure.status == JobStatus.AWAITING_APPROVAL
+    assert failure.sandbox_result_json["passed"] is True
+    assert failure.sandbox_result_json["health_comparison"]["after_pct"] == 100.0
+    assert 'raise ValueError("Cannot divide by zero")' in (failure.patch_diff or "")

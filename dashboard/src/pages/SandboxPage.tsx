@@ -51,6 +51,21 @@ export function SandboxPage() {
         </div>
       )}
 
+      {failure && ['RECEIVED', 'ANALYZING', 'PATCHING', 'VALIDATING'].includes(failure.status) && (
+        <div
+          role="status"
+          className="flex items-center gap-2.5 rounded border border-[#BFD0F5] bg-accent-tint px-4 py-3 text-xs font-medium text-accent"
+        >
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+          <span>
+            Pipeline is currently <strong>{failure.status}</strong> —{' '}
+            {sb && !sb.passed
+              ? 'initial patch failed; running self-healing sandbox retry automatically...'
+              : 'sandbox results will update automatically when complete.'}
+          </span>
+        </div>
+      )}
+
       {loading && !failure ? (
         <div className="text-sm text-ink-muted">Loading sandbox results...</div>
       ) : !sb ? (
