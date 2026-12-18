@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCircle2, Container, Loader2, Lock, RotateCw, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Container, Loader2, Lock, RotateCw, XCircle } from 'lucide-react';
 import { InspectorHeader } from '../components/InspectorHeader';
 import { useInspectedFailure } from '../hooks/useFailures';
 import { api } from '../services/api';
@@ -59,6 +59,20 @@ export function SandboxPage() {
         </div>
       ) : (
         <div className="space-y-6">
+          {sb.execution_mode !== 'docker_sandbox' && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 border-l-2 border-[#B45309] bg-[#FEF7EC] px-4 py-3 text-xs text-[#92400E]"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <div>
+                <strong>Host subprocess fallback active:</strong>{' '}
+                {sb.fallback_reason || 'Docker sandbox unavailable.'} Set{' '}
+                <code>REQUIRE_DOCKER_SANDBOX=true</code> to block uncontainerized test runs.
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 divide-y divide-hairline border-y border-hairline md:grid-cols-3 md:divide-x md:divide-y-0">
             <div className="flex items-center justify-between px-4 py-3.5">
               <div>
@@ -112,6 +126,77 @@ export function SandboxPage() {
               </div>
             </div>
           </div>
+
+          {sb.health_comparison && (
+            <div className="rounded border border-hairline bg-surface p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-medium text-ink-subtle">
+                  Test health (before vs. after patch)
+                </div>
+                <div className="font-mono text-xs font-semibold tabular-nums">
+                  <span className="text-[#9F1239]">
+                    {sb.health_comparison.before_collection_error
+                      ? 'Collection error'
+                      : `${sb.health_comparison.before_pct}% (${sb.health_comparison.before_passed}/${sb.health_comparison.before_total})`}
+                  </span>{' '}
+                  <span className="text-ink-subtle">→</span>{' '}
+                  <span
+                    className={
+                      sb.health_comparison.after_pct === 100
+                        ? 'text-[#166534]'
+                        : 'text-[#9F1239]'
+                    }
+                  >
+                    {sb.health_comparison.after_collection_error
+                      ? 'Collection error'
+                      : `${sb.health_comparison.after_pct}% (${sb.health_comparison.after_passed}/${sb.health_comparison.after_total})`}
+                  </span>
+                  {sb.health_comparison.delta_pct !== 0 && (
+                    <span
+                      className={`ml-2 rounded border px-1.5 py-0.5 text-[11px] ${
+                        sb.health_comparison.delta_pct > 0
+                          ? 'border-[#C1DEC9] bg-[#EFF6F1] text-[#166534]'
+                          : 'border-[#F4C7D0] bg-[#FDF2F4] text-[#9F1239]'
+                      }`}
+                    >
+                      {sb.health_comparison.delta_pct > 0 ? '+' : ''}
+                      {sb.health_comparison.delta_pct}%
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <div className="mb-1 flex justify-between font-mono text-[11px] text-ink-muted">
+                    <span>Before</span>
+                    <span>{sb.health_comparison.before_pct}%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded bg-recessed">
+                    <div
+                      className="h-full bg-[#9F1239] transition-all duration-150"
+                      style={{
+                        width: `${Math.min(100, Math.max(0, sb.health_comparison.before_pct))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <div className="mb-1 flex justify-between font-mono text-[11px] text-ink-muted">
+                    <span>After</span>
+                    <span>{sb.health_comparison.after_pct}%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded bg-recessed">
+                    <div
+                      className="h-full bg-[#166534] transition-all duration-150"
+                      style={{
+                        width: `${Math.min(100, Math.max(0, sb.health_comparison.after_pct))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {sb.security_controls && (
             <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">

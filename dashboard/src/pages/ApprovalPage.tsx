@@ -13,6 +13,7 @@ export function ApprovalPage() {
   const [targetJob, setTargetJob] = useState<FailureSummary | null>(null);
   const [confirmDecision, setConfirmDecision] = useState<'approve' | 'reject' | null>(null);
   const [reviewer, setReviewer] = useState('senior-engineer');
+  const [overrideChecks, setOverrideChecks] = useState(false);
   const [dismissedIds, setDismissedIds] = useState<number[]>([]);
   const [queuedApprovals, setQueuedApprovals] = useState<{ jobId: number; repo: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -64,14 +65,21 @@ export function ApprovalPage() {
   const openConfirm = (job: FailureSummary, decision: 'approve' | 'reject') => {
     setTargetJob(job);
     setConfirmDecision(decision);
+    setOverrideChecks(false);
     setError(null);
   };
 
+  const targetHasFailedGate = Boolean(
+    targetJob && (targetJob.sandbox_passed === false || targetJob.security_passed === false),
+  );
+
   const handleConfirm = () => {
     if (!targetJob || !confirmDecision) return;
+    if (confirmDecision === 'approve' && targetHasFailedGate && !overrideChecks) return;
     const job = targetJob;
     const decision = confirmDecision;
     const reviewerName = reviewer.trim() || 'senior-engineer';
+    const overrideFlag = decision === 'approve' && targetHasFailedGate && overrideChecks;
 
     // Close the dialog and remove the row immediately; PR creation runs in backend background.
     setConfirmDecision(null);
@@ -92,6 +100,7 @@ export function ApprovalPage() {
           reviewer: reviewerName,
           confirmed: true,
           auto_create_pr: decision === 'approve',
+          override_failed_checks: overrideFlag,
         });
         await reload();
         setDismissedIds((prev) => prev.filter((id) => id !== job.id));
@@ -202,6 +211,16 @@ export function ApprovalPage() {
                     ) : (
                       <span className="text-ink-subtle">Pending</span>
                     )}
+                    {job.security_passed === false && (
+                      <span className="ml-1.5 rounded border border-[#F4C7D0] bg-[#FDF2F4] px-1.5 py-0.5 text-[10px] font-medium text-[#9F1239]">
+                        Security failed
+                      </span>
+                    )}
+                    {job.health_before_pct != null && job.health_after_pct != null && (
+                      <div className="mt-0.5 text-[11px] text-ink-muted tabular-nums">
+                        {job.health_before_pct}% → {job.health_after_pct}%
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-2.5 text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-1.5">
@@ -278,6 +297,24 @@ export function ApprovalPage() {
                 className="w-full rounded border border-hairline bg-canvas px-3 py-1.5 text-sm text-ink focus:border-accent focus:bg-surface focus:outline-none focus:ring-2 focus:ring-accent/20"
               />
             </div>
+            {confirmDecision === 'approve' && targetHasFailedGate && (
+              <div className="mt-4 rounded border border-[#F4C7D0] bg-[#FDF2F4] p-3 text-xs text-[#9F1239]">
+                <p className="font-semibold">Validation gate failed</p>
+                <p className="mt-1">
+                  {targetJob.sandbox_passed === false && 'Sandbox tests failed. '}
+                  {targetJob.security_passed === false && 'Security scan failed. '}
+                </p>
+                <label className="mt-2 flex items-start gap-2 font-medium text-ink">
+                  <input
+                    type="checkbox"
+                    checked={overrideChecks}
+                    onChange={(e) => setOverrideChecks(e.target.checked)}
+                    className="mt-0.5 rounded border-hairline"
+                  />
+                  <span>I acknowledge the failed checks and explicitly override the gate.</span>
+                </label>
+              </div>
+            )}
             <div className="mt-5 flex justify-end gap-2.5">
               <button
                 type="button"
@@ -292,7 +329,8 @@ export function ApprovalPage() {
               <button
                 type="button"
                 onClick={handleConfirm}
-                className={`rounded px-3.5 py-1.5 text-xs font-semibold text-surface transition active:translate-y-px ${
+                disabled={confirmDecision === 'approve' && targetHasFailedGate && !overrideChecks}
+                className={`rounded px-3.5 py-1.5 text-xs font-semibold text-surface transition active:translate-y-px disabled:opacity-45 ${
                   confirmDecision === 'approve'
                     ? 'bg-accent hover:bg-accent-hover'
                     : 'bg-[#9F1239] hover:bg-[#881337]'

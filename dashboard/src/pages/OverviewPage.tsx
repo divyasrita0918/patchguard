@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, ArrowUpRight, RefreshCw } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Play, RefreshCw } from 'lucide-react';
 import { StatusBadge } from '../components/StatusBadge';
 import { useSelectedJob } from '../context/SelectedJobContext';
 import { api } from '../services/api';
-import type { DashboardStats, FailureSummary, JobStatus } from '../types';
+import type { DashboardStats, FailureSummary, JobStatus, SystemStatus } from '../types';
 
 const POLL_INTERVAL_MS = 3000;
 
@@ -19,9 +19,11 @@ const ACTIVE_STATUSES: ReadonlySet<JobStatus> = new Set([
 export function OverviewPage() {
   const { setSelectedJobId } = useSelectedJob();
   const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [status, setStatus] = useState<SystemStatus | null>(null);
   const [recent, setRecent] = useState<FailureSummary[]>([]);
   const [awaitingList, setAwaitingList] = useState<FailureSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [runningDemo, setRunningDemo] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const mountedRef = useRef(false);
@@ -47,9 +49,10 @@ export function OverviewPage() {
     }
 
     try {
-      const [s, f] = await Promise.all([api.getStats(), api.listFailures()]);
+      const [s, f, st] = await Promise.all([api.getStats(), api.listFailures(), api.getStatus()]);
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setStats(s);
+      setStatus(st);
       setRecent(f.slice(0, 5));
       setAwaitingList(f.filter((item) => item.status === 'AWAITING_APPROVAL').slice(0, 4));
       setError(null);
@@ -65,6 +68,20 @@ export function OverviewPage() {
   }, []);
 
   const loadData = useCallback(() => fetchData(false), [fetchData]);
+
+  const handleRunDemo = async () => {
+    setRunningDemo(true);
+    setError(null);
+    try {
+      const created = await api.triggerDemo(false);
+      setSelectedJobId(created.id);
+      await fetchData(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to trigger sample repo demo');
+    } finally {
+      setRunningDemo(false);
+    }
+  };
 
   useEffect(() => {
     void loadData();
@@ -91,15 +108,28 @@ export function OverviewPage() {
             Failed workflow runs and repairs queued for review.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={loadData}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded border border-hairline bg-surface px-3 py-1.5 text-xs font-medium text-ink transition hover:border-[#C8C2B4] hover:bg-recessed active:translate-y-px disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-        >
-          <RefreshCw className={loading ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} aria-hidden="true" />
-          Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {status?.demo_mode_active && (
+            <button
+              type="button"
+              onClick={handleRunDemo}
+              disabled={runningDemo}
+              className="inline-flex items-center gap-1.5 rounded bg-accent px-3 py-1.5 text-xs font-semibold text-surface transition hover:bg-accent-hover active:translate-y-px disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              {runningDemo ? 'Running Demo...' : 'Run Sample Repo Demo'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={loadData}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded border border-hairline bg-surface px-3 py-1.5 text-xs font-medium text-ink transition hover:border-[#C8C2B4] hover:bg-recessed active:translate-y-px disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <RefreshCw className={loading ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} aria-hidden="true" />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {error && (

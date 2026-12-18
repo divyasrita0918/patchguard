@@ -7,11 +7,35 @@ import type {
 } from '../types';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+const TOKEN_STORAGE_KEY = 'patchguard_api_token';
+
+export function getStoredApiToken(): string {
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredApiToken(token: string): void {
+  try {
+    const trimmed = token.trim();
+    if (trimmed) {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, trimmed);
+    } else {
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const token = getStoredApiToken();
   const res = await fetch(`${API_BASE}${path}`, {
     headers: {
       'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options?.headers || {}),
     },
     ...options,
@@ -55,6 +79,10 @@ export const api = {
     }),
   deleteRepository: (id: number) =>
     request<void>(`/repositories/${id}`, { method: 'DELETE' }),
+  scanRepository: (id: number, runSync = false) =>
+    request<FailureDetail>(`/repositories/${id}/scan?run_sync=${runSync}`, {
+      method: 'POST',
+    }),
 
   listFailures: (params?: { q?: string; status?: string }) => {
     const sp = new URLSearchParams();
@@ -75,6 +103,7 @@ export const api = {
       comment?: string;
       confirmed: boolean;
       auto_create_pr?: boolean;
+      override_failed_checks?: boolean;
     }
   ) =>
     request<FailureDetail>(`/failures/${id}/approval`, {

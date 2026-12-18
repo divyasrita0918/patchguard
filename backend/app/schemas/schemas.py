@@ -79,6 +79,8 @@ class FailureSummaryResponse(BaseModel):
     diagnosis_confidence: Optional[float] = None
     sandbox_passed: Optional[bool] = None
     security_passed: Optional[bool] = None
+    health_before_pct: Optional[float] = None
+    health_after_pct: Optional[float] = None
     created_at: datetime
     updated_at: datetime
 
@@ -112,6 +114,10 @@ class ApprovalRequest(BaseModel):
     auto_create_pr: bool = Field(
         default=False,
         description="When true on approval, queue PR creation as a background task.",
+    )
+    override_failed_checks: bool = Field(
+        default=False,
+        description="Must be explicitly true to approve a patch whose sandbox or security checks failed.",
     )
 
 
@@ -156,4 +162,6 @@ class SystemStatusResponse(BaseModel):
     github_configured: bool
     webhook_secret_configured: bool
     docker_available: bool
+    require_docker_sandbox: bool = False
+    api_auth_enabled: bool = False
     demo_mode_active: bool

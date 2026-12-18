@@ -1,12 +1,17 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { ExternalLink, FolderGit2, Plus, Shield, ShieldOff, Trash2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ExternalLink, FolderGit2, Loader2, Plus, Radar, Shield, ShieldOff, Trash2 } from 'lucide-react';
+import { useSelectedJob } from '../context/SelectedJobContext';
 import { api } from '../services/api';
-import type { Repository } from '../types';
+import type { FailureDetail, Repository } from '../types';
 
 export function RepositoriesPage() {
+  const { setSelectedJobId } = useSelectedJob();
   const [repos, setRepos] = useState<Repository[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [scanResult, setScanResult] = useState<FailureDetail | null>(null);
+  const [scanningId, setScanningId] = useState<number | null>(null);
   const [fullName, setFullName] = useState('');
   const [defaultBranch, setDefaultBranch] = useState('main');
   const [description, setDescription] = useState('');
@@ -70,6 +75,22 @@ export function RepositoriesPage() {
     }
   };
 
+  const handleScan = async (repo: Repository) => {
+    setScanningId(repo.id);
+    setError(null);
+    setScanResult(null);
+    try {
+      const failure = await api.scanRepository(repo.id, false);
+      setSelectedJobId(failure.id);
+      setScanResult(failure);
+      await loadRepos();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to scan ${repo.full_name}`);
+    } finally {
+      setScanningId(null);
+    }
+  };
+
   return (
     <div className="max-w-5xl space-y-6">
       <div>
@@ -85,6 +106,22 @@ export function RepositoriesPage() {
           className="rounded border border-[#F4C7D0] bg-[#FDF2F4] px-4 py-3 text-sm text-[#9F1239]"
         >
           {error}
+        </div>
+      )}
+
+      {scanResult && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-[#C1DEC9] bg-[#EFF6F1] px-4 py-3 text-sm text-[#166534]">
+          <span>
+            Queued run <strong>#{scanResult.id}</strong> ({scanResult.repository_name} ·{' '}
+            <code>{scanResult.branch}</code>)
+          </span>
+          <Link
+            to={`/failures/${scanResult.id}`}
+            onClick={() => setSelectedJobId(scanResult.id)}
+            className="rounded border border-[#A6D1B2] bg-surface px-2.5 py-1 text-xs font-semibold text-[#166534] hover:bg-canvas"
+          >
+            Inspect run
+          </Link>
         </div>
       )}
 
@@ -160,7 +197,7 @@ export function RepositoriesPage() {
                 <th className="px-4 py-2.5">Language</th>
                 <th className="px-4 py-2.5">Failures</th>
                 <th className="px-4 py-2.5">Access</th>
-                <th className="px-4 py-2.5 text-right">Remove</th>
+                <th className="px-4 py-2.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">
@@ -209,15 +246,31 @@ export function RepositoriesPage() {
                       {repo.is_allowed ? 'Allowlisted' : 'Blocked'}
                     </button>
                   </td>
-                  <td className="px-4 py-2.5 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(repo)}
-                      aria-label={`Remove ${repo.full_name}`}
-                      className="rounded p-1.5 text-ink-subtle transition hover:bg-[#FDF2F4] hover:text-[#9F1239] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9F1239]"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                  <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleScan(repo)}
+                        disabled={!repo.is_allowed || !repo.is_active || scanningId === repo.id}
+                        title="Fetch latest failed GitHub Actions run"
+                        className="inline-flex items-center gap-1 rounded border border-hairline bg-canvas px-2.5 py-1 text-xs font-medium text-ink transition hover:border-[#C8C2B4] hover:bg-recessed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        {scanningId === repo.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Radar className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        Scan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(repo)}
+                        aria-label={`Remove ${repo.full_name}`}
+                        className="rounded p-1.5 text-ink-subtle transition hover:bg-[#FDF2F4] hover:text-[#9F1239] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9F1239]"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}

@@ -20,6 +20,8 @@ export interface SystemStatus {
   github_configured: boolean;
   webhook_secret_configured: boolean;
   docker_available: boolean;
+  require_docker_sandbox?: boolean;
+  api_auth_enabled?: boolean;
   demo_mode_active: boolean;
 }
 
@@ -84,6 +86,8 @@ export interface FailureSummary {
   diagnosis_confidence: number | null;
   sandbox_passed: boolean | null;
   security_passed: boolean | null;
+  health_before_pct?: number | null;
+  health_after_pct?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -131,11 +135,53 @@ export interface FailureDetail extends FailureSummary {
   } | null;
   sandbox_result_json: {
     execution_mode: string;
+    fallback_reason?: string | null;
     passed: boolean;
     improvement_verified: boolean;
     applied_files: string[];
-    baseline: { exit_code: number; passed: boolean; output: string; timed_out: boolean };
-    patched: { exit_code: number; passed: boolean; output: string; timed_out: boolean };
+    baseline: {
+      exit_code: number;
+      passed: boolean;
+      output: string;
+      timed_out: boolean;
+      test_metrics?: {
+        passed: number;
+        failed: number;
+        errors: number;
+        skipped: number;
+        executed: number;
+        total: number;
+        pass_rate: number;
+        collection_error: boolean;
+      };
+    };
+    patched: {
+      exit_code: number;
+      passed: boolean;
+      output: string;
+      timed_out: boolean;
+      test_metrics?: {
+        passed: number;
+        failed: number;
+        errors: number;
+        skipped: number;
+        executed: number;
+        total: number;
+        pass_rate: number;
+        collection_error: boolean;
+      };
+    };
+    health_comparison?: {
+      before_pct: number;
+      after_pct: number;
+      delta_pct: number;
+      before_passed: number;
+      before_total: number;
+      after_passed: number;
+      after_total: number;
+      before_collection_error: boolean;
+      after_collection_error: boolean;
+    };
     security_controls?: Record<string, unknown>;
   } | null;
   security_scan_json: {

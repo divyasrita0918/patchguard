@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import router
 from app.config import get_settings
 from app.database import init_db
-from app.workers.pipeline_worker import start_github_poller
+from app.workers.pipeline_worker import recover_interrupted_jobs, start_github_poller
 
 logging.basicConfig(
     level=logging.INFO,
@@ -22,6 +22,7 @@ logging.basicConfig(
 async def lifespan(_app: FastAPI):
     """Initialize database tables and start automated GitHub failure poller."""
     init_db()
+    recover_interrupted_jobs()
     settings = get_settings()
     poller_task = None
     if settings.AUTO_POLL_ENABLED and settings.github_configured:

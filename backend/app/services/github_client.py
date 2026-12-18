@@ -184,6 +184,21 @@ class GitHubClient:
             json=payload,
         ).json()
 
+    def delete_file(
+        self,
+        full_name: str,
+        file_path: str,
+        message: str,
+        branch: str,
+        sha: str,
+    ) -> Dict[str, Any]:
+        """Delete a file on a branch."""
+        return self._request(
+            "DELETE",
+            f"/repos/{full_name}/contents/{file_path}",
+            json={"message": message, "branch": branch, "sha": sha},
+        ).json()
+
     def create_pull_request(
         self,
         full_name: str,

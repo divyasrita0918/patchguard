@@ -6,11 +6,12 @@ import {
   FolderGit2,
   GitPullRequest,
   History,
+  KeyRound,
   LayoutDashboard,
   Menu,
   X,
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, getStoredApiToken, setStoredApiToken } from '../services/api';
 import type { DashboardStats, SystemStatus } from '../types';
 
 const INSPECTOR_PATHS = [
@@ -44,6 +45,7 @@ export function Layout() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [tokenSaved, setTokenSaved] = useState<boolean>(() => Boolean(getStoredApiToken()));
 
   useEffect(() => {
     api.getStatus().then(setStatus).catch(() => {});
@@ -63,6 +65,10 @@ export function Layout() {
     return () => window.removeEventListener('keydown', close);
   }, [mobileOpen]);
 
+  const isInspectorRoute = INSPECTOR_PATHS.some((prefix) =>
+    location.pathname.startsWith(prefix),
+  );
+
   const activeAiLabel = status
     ? status.deepseek_configured
       ? 'DeepSeek'
@@ -75,9 +81,16 @@ export function Layout() {
       : 'Demo adapter'
     : null;
 
-  const isInspectorRoute = INSPECTOR_PATHS.some((prefix) =>
-    location.pathname.startsWith(prefix),
-  );
+  const handleConfigureToken = () => {
+    const current = getStoredApiToken();
+    const next = window.prompt(
+      'Enter PatchGuard API Bearer token (leave blank to clear):',
+      current,
+    );
+    if (next === null) return;
+    setStoredApiToken(next);
+    setTokenSaved(Boolean(next.trim()));
+  };
 
   const navItems = [
     { to: '/', label: 'Overview', icon: LayoutDashboard, activeOverride: undefined },
@@ -191,6 +204,21 @@ export function Layout() {
               label={status.docker_available ? 'Docker sandbox' : 'Tempdir runner'}
               ok={status.docker_available}
             />
+            {status.api_auth_enabled && (
+              <button
+                type="button"
+                onClick={handleConfigureToken}
+                className="mt-2 flex w-full items-center justify-between rounded border border-hairline bg-canvas px-2 py-1 text-[11px] font-medium text-ink-muted transition hover:border-[#C8C2B4] hover:text-ink"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <KeyRound className="h-3 w-3" aria-hidden="true" />
+                  API Token
+                </span>
+                <span className={tokenSaved ? 'text-[#166534]' : 'text-[#9F1239]'}>
+                  {tokenSaved ? 'Set' : 'Missing'}
+                </span>
+              </button>
+            )}
           </div>
         )}
       </aside>

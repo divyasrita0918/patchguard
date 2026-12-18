@@ -2,10 +2,11 @@
 
 import asyncio
 import logging
+import os
 import shutil
 import tempfile
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -389,17 +390,132 @@ def poll_repositories_for_failures(
     return created_ids
 
 
+def recover_interrupted_jobs(db_session: Optional[Session] = None) -> int:
+    """Mark in-flight jobs left behind by a server crash/restart as FAILED so they can be retried."""
+    owns_session = db_session is None
+    db = db_session if db_session is not None else SessionLocal()
+    recovered = 0
+    try:
+        in_flight = (
+            db.query(WorkflowFailure)
+            .filter(
+                WorkflowFailure.status.in_(
+                    [
+                        JobStatus.ANALYZING,
+                        JobStatus.PATCHING,
+                        JobStatus.VALIDATING,
+                    ]
+                )
+            )
+            .all()
+        )
+        for failure in in_flight:
+            prev = failure.status.value
+            failure.status = JobStatus.FAILED
+            failure.error_message = "Pipeline interrupted by server restart; click Retry to rerun."
+            db.add(
+                ExecutionHistory(
+                    failure_id=failure.id,
+                    from_status=prev,
+                    to_status=JobStatus.FAILED.value,
+                    stage="PIPELINE_INTERRUPTED",
+                    message=failure.error_message,
+                )
+            )
+            db.add(
+                AuditLog(
+                    event_type="PIPELINE_INTERRUPTED",
+                    actor="system",
+                    repository=failure.repository.full_name if failure.repository else None,
+                    failure_id=failure.id,
+                    details_json={"previous_status": prev},
+                )
+            )
+            recovered += 1
+
+        stuck_approved = (
+            db.query(WorkflowFailure)
+            .filter(
+                WorkflowFailure.status == JobStatus.APPROVED,
+                WorkflowFailure.pr_url.is_(None),
+            )
+            .all()
+        )
+        for failure in stuck_approved:
+            prev = failure.status.value
+            failure.status = JobStatus.FAILED
+            failure.error_message = "PR creation interrupted by server restart; click Retry to rerun."
+            db.add(
+                ExecutionHistory(
+                    failure_id=failure.id,
+                    from_status=prev,
+                    to_status=JobStatus.FAILED.value,
+                    stage="PR_CREATION_INTERRUPTED",
+                    message=failure.error_message,
+                )
+            )
+            recovered += 1
+
+        if recovered:
+            db.commit()
+            logger.warning("Recovered %d interrupted job(s) on startup.", recovered)
+        return recovered
+    finally:
+        if owns_session:
+            db.close()
+
+
+def _acquire_poller_lock(lock_path: Optional[Path] = None) -> Optional[Any]:
+    """Acquire a non-blocking cross-process file lock for the GitHub background poller."""
+    target = lock_path or (Path(tempfile.gettempdir()) / "patchguard_github_poller.lock")
+    fh = open(target, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fh
+    except OSError:
+        fh.close()
+        return None
+
+
 async def start_github_poller() -> None:
     """Background asyncio loop that periodically polls connected repositories for CI failures."""
+    lock_handle = _acquire_poller_lock()
+    if lock_handle is None:
+        logger.info("GitHub auto-poller lock held by another worker; skipping duplicate poller.")
+        return
+
     settings = get_settings()
     interval = max(10, settings.GITHUB_POLL_INTERVAL_SECONDS)
     logger.info("GitHub auto-poller started (interval=%ss)", interval)
-    while True:
+    try:
+        while True:
+            try:
+                await asyncio.to_thread(poll_repositories_for_failures)
+            except asyncio.CancelledError:
+                logger.info("GitHub auto-poller stopped.")
+                raise
+            except Exception as exc:
+                logger.error("GitHub auto-poller error: %s", exc)
+            await asyncio.sleep(interval)
+    finally:
         try:
-            await asyncio.to_thread(poll_repositories_for_failures)
-        except asyncio.CancelledError:
-            logger.info("GitHub auto-poller stopped.")
-            raise
-        except Exception as exc:
-            logger.error("GitHub auto-poller error: %s", exc)
-        await asyncio.sleep(interval)
+            if os.name == "nt":
+                import msvcrt
+
+                lock_handle.seek(0)
+                msvcrt.locking(lock_handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        lock_handle.close()

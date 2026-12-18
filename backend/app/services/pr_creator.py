@@ -29,7 +29,15 @@ def build_pr_body(failure: WorkflowFailure) -> str:
 
     baseline_exit = (sandbox.get("baseline") or {}).get("exit_code", "N/A")
     patched_exit = (sandbox.get("patched") or {}).get("exit_code", "N/A")
+    health = sandbox.get("health_comparison") or {}
     sec_passed = security.get("passed", False)
+    health_line = ""
+    if health:
+        health_line = (
+            f"- **Test Health (Before → After):** `{health.get('before_pct')}%` "
+            f"({health.get('before_passed')}/{health.get('before_total')}) → "
+            f"`{health.get('after_pct')}%` ({health.get('after_passed')}/{health.get('after_total')})\n"
+        )
 
     return (
         f"## PatchGuard Automated Repair\n\n"
@@ -45,6 +53,7 @@ def build_pr_body(failure: WorkflowFailure) -> str:
         f"### Sandbox & Security Validation\n"
         f"- **Baseline pytest exit code:** `{baseline_exit}`\n"
         f"- **Patched pytest exit code:** `{patched_exit}`\n"
+        f"{health_line}"
         f"- **Security Scan (`pip-audit` + static checks):** `{'PASSED' if sec_passed else 'FAILED'}`\n"
         f"- **Auto-Merge:** Disabled (human review required before merging)\n"
     )
@@ -177,7 +186,10 @@ def _create_real_github_pr(
         with tempfile.TemporaryDirectory(prefix="pg_pr_") as tmp:
             tmp_dir = Path(tmp)
             file_shas: Dict[str, str] = {}
+            removed_paths = {pf.path for pf in patch_set if pf.is_removed_file}
             for pf in patch_set:
+                if pf.is_added_file:
+                    continue
                 file_info = client.get_file_content(repo_name, pf.path, ref=repair_branch)
                 file_shas[pf.path] = file_info["sha"]
                 target = tmp_dir / pf.path
@@ -185,16 +197,30 @@ def _create_real_github_pr(
                 target.write_text(file_info["content"], encoding="utf-8")
 
             modified_files = apply_unified_diff_to_dir(tmp_dir, patch_diff)
+            commit_msg = f"PatchGuard: automated fix for failure #{failure_id}"
             for rel_path in modified_files:
-                updated_content = (tmp_dir / rel_path).read_text(encoding="utf-8")
-                client.update_file(
-                    full_name=repo_name,
-                    file_path=rel_path,
-                    content=updated_content,
-                    message=f"PatchGuard: automated fix for failure #{failure_id}",
-                    branch=repair_branch,
-                    sha=file_shas.get(rel_path),
-                )
+                target_file = tmp_dir / rel_path
+                if rel_path in removed_paths or not target_file.exists():
+                    sha = file_shas.get(rel_path)
+                    if not sha:
+                        raise PRCreationError(f"Missing GitHub file SHA to delete '{rel_path}'.")
+                    client.delete_file(
+                        full_name=repo_name,
+                        file_path=rel_path,
+                        message=commit_msg,
+                        branch=repair_branch,
+                        sha=sha,
+                    )
+                else:
+                    updated_content = target_file.read_text(encoding="utf-8")
+                    client.update_file(
+                        full_name=repo_name,
+                        file_path=rel_path,
+                        content=updated_content,
+                        message=commit_msg,
+                        branch=repair_branch,
+                        sha=file_shas.get(rel_path),
+                    )
 
         return client.create_pull_request(
             full_name=repo_name,

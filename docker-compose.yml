@@ -46,6 +46,7 @@ services:
       FRONTEND_URL: http://localhost:5173
       SAMPLE_REPO_PATH: /app/sample-repo
       DOCKER_HOST: tcp://docker-sandbox:2375
+      REQUIRE_DOCKER_SANDBOX: "true"
     volumes:
       - patchguard_db:/app/data
     networks:

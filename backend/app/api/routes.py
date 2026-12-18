@@ -1,5 +1,6 @@
 """FastAPI REST API routes for PatchGuard."""
 
+import hmac
 import uuid
 from typing import List, Optional
 
@@ -36,10 +37,35 @@ from app.workers.pipeline_worker import run_repair_pipeline
 router = APIRouter(prefix="/api", tags=["PatchGuard API"])
 
 
+def require_control_plane_auth(
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> None:
+    """Enforce bearer/API token auth on mutating control-plane endpoints when configured."""
+    settings = get_settings()
+    expected = settings.DASHBOARD_API_TOKEN.strip()
+    if not expected:
+        return
+
+    provided = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        provided = authorization[7:].strip()
+    elif x_api_key:
+        provided = x_api_key.strip()
+
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing or invalid API token. Provide Authorization: Bearer <token> or X-API-Key.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
 def _to_failure_summary(failure: WorkflowFailure) -> FailureSummaryResponse:
     diag = failure.diagnosis_json or {}
     sandbox = failure.sandbox_result_json or {}
     sec = failure.security_scan_json or {}
+    health = sandbox.get("health_comparison") or {}
     return FailureSummaryResponse(
         id=failure.id,
         repository_id=failure.repository_id,
@@ -61,6 +87,8 @@ def _to_failure_summary(failure: WorkflowFailure) -> FailureSummaryResponse:
         diagnosis_confidence=diag.get("confidence"),
         sandbox_passed=sandbox.get("passed") if sandbox else None,
         security_passed=sec.get("passed") if sec else None,
+        health_before_pct=health.get("before_pct") if health else None,
+        health_after_pct=health.get("after_pct") if health else None,
         created_at=failure.created_at,
         updated_at=failure.updated_at,
     )
@@ -116,6 +144,8 @@ def system_status():
         github_configured=settings.github_configured,
         webhook_secret_configured=settings.webhook_secret_configured,
         docker_available=is_docker_available(),
+        require_docker_sandbox=settings.REQUIRE_DOCKER_SANDBOX,
+        api_auth_enabled=settings.dashboard_auth_enabled,
         demo_mode_active=demo_active,
     )
 
@@ -165,7 +195,12 @@ def list_repositories(db: Session = Depends(get_db)):
     return results
 
 
-@router.post("/repositories", response_model=RepositoryResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/repositories",
+    response_model=RepositoryResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_control_plane_auth)],
+)
 def connect_repository(payload: RepositoryCreate, db: Session = Depends(get_db)):
     """Connect a new GitHub repository to PatchGuard."""
     existing = db.query(Repository).filter(Repository.full_name.ilike(payload.full_name)).first()
@@ -201,7 +236,11 @@ def connect_repository(payload: RepositoryCreate, db: Session = Depends(get_db))
     return resp
 
 
-@router.patch("/repositories/{repo_id}", response_model=RepositoryResponse)
+@router.patch(
+    "/repositories/{repo_id}",
+    response_model=RepositoryResponse,
+    dependencies=[Depends(require_control_plane_auth)],
+)
 def update_repository(repo_id: int, payload: RepositoryUpdate, db: Session = Depends(get_db)):
     """Update repository allowlist or active status."""
     repo = db.query(Repository).filter(Repository.id == repo_id).first()
@@ -224,7 +263,11 @@ def update_repository(repo_id: int, payload: RepositoryUpdate, db: Session = Dep
     return resp
 
 
-@router.delete("/repositories/{repo_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/repositories/{repo_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_control_plane_auth)],
+)
 def delete_repository(repo_id: int, db: Session = Depends(get_db)):
     """Disconnect a repository."""
     repo = db.query(Repository).filter(Repository.id == repo_id).first()
@@ -234,7 +277,11 @@ def delete_repository(repo_id: int, db: Session = Depends(get_db)):
     db.commit()
 
 
-@router.post("/repositories/{repo_id}/scan", response_model=FailureDetailResponse)
+@router.post(
+    "/repositories/{repo_id}/scan",
+    response_model=FailureDetailResponse,
+    dependencies=[Depends(require_control_plane_auth)],
+)
 def scan_repository_latest_failure(
     repo_id: int,
     background_tasks: BackgroundTasks,
@@ -403,7 +450,11 @@ def get_failure_detail(failure_id: int, db: Session = Depends(get_db)):
     return _to_failure_detail(failure)
 
 
-@router.post("/failures/{failure_id}/retry", response_model=FailureDetailResponse)
+@router.post(
+    "/failures/{failure_id}/retry",
+    response_model=FailureDetailResponse,
+    dependencies=[Depends(require_control_plane_auth)],
+)
 def retry_failure_pipeline(
     failure_id: int,
     background_tasks: BackgroundTasks,
@@ -480,7 +531,11 @@ def retry_failure_pipeline(
     return _to_failure_detail(failure)
 
 
-@router.post("/failures/{failure_id}/approval", response_model=FailureDetailResponse)
+@router.post(
+    "/failures/{failure_id}/approval",
+    response_model=FailureDetailResponse,
+    dependencies=[Depends(require_control_plane_auth)],
+)
 def submit_approval(
     failure_id: int,
     payload: ApprovalRequest,
@@ -500,6 +555,7 @@ def submit_approval(
             reviewer=payload.reviewer,
             comment=payload.comment,
             confirmed=payload.confirmed,
+            override_failed_checks=payload.override_failed_checks,
         )
         if payload.auto_create_pr and updated.status == JobStatus.APPROVED:
             background_tasks.add_task(run_pr_creation_background, updated.id)
@@ -508,7 +564,11 @@ def submit_approval(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/failures/{failure_id}/pr", response_model=FailureDetailResponse)
+@router.post(
+    "/failures/{failure_id}/pr",
+    response_model=FailureDetailResponse,
+    dependencies=[Depends(require_control_plane_auth)],
+)
 def create_pr(
     failure_id: int,
     background_tasks: BackgroundTasks,
@@ -553,13 +613,22 @@ def list_pull_requests(db: Session = Depends(get_db)):
     return [_to_failure_summary(f) for f in failures]
 
 
-@router.get("/audit-logs", response_model=List[AuditLogResponse])
+@router.get(
+    "/audit-logs",
+    response_model=List[AuditLogResponse],
+    dependencies=[Depends(require_control_plane_auth)],
+)
 def list_audit_logs(limit: int = Query(default=50, le=200), db: Session = Depends(get_db)):
     """Return recent security and governance audit logs."""
     return db.query(AuditLog).order_by(desc(AuditLog.created_at)).limit(limit).all()
 
 
-@router.post("/demo/trigger", response_model=FailureDetailResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/demo/trigger",
+    response_model=FailureDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_control_plane_auth)],
+)
 def trigger_demo_pipeline(
     payload: DemoTriggerRequest,
     background_tasks: BackgroundTasks,

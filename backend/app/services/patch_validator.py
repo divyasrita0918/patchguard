@@ -7,20 +7,25 @@ from typing import Any, Dict, List
 from unidiff import PatchSet
 
 from app.config import get_settings
-from app.services.security_scanner import scan_patch_for_security_risks
+from app.services.security_scanner import (
+    scan_patch_for_security_risks,
+    scan_patched_files_ast,
+)
 
 FORBIDDEN_PATH_PREFIXES = (
     ".git/",
     ".github/workflows/",
-    ".env",
     "secrets/",
 )
 FORBIDDEN_FILENAMES = {
     ".env",
-    ".env.local",
-    ".env.production",
     "id_rsa",
     "id_ed25519",
+}
+SAFE_ENV_TEMPLATES = {
+    ".env.example",
+    ".env.sample",
+    ".env.template",
 }
 
 
@@ -113,6 +118,14 @@ def validate_patch(patch_diff: str, repo_dir: Path | None = None) -> Dict[str, A
         )
 
     security_findings = scan_patch_for_security_risks(patch_diff)
+    if repo_dir is not None and not errors:
+        ast_findings = scan_patched_files_ast(repo_dir, patch_diff)
+        seen_keys = {(f["rule"], f["file"], f.get("snippet", "")) for f in security_findings}
+        for af in ast_findings:
+            key = (af["rule"], af["file"], af.get("snippet", ""))
+            if key not in seen_keys:
+                seen_keys.add(key)
+                security_findings.append(af)
     for finding in security_findings:
         errors.append(
             f"Security policy violation in {finding['file']}: {finding['rule']} ({finding['snippet']})"
@@ -143,6 +156,11 @@ def _is_safe_relative_path(path_str: str) -> bool:
     lower = normalized.lower()
     if any(lower.startswith(prefix) for prefix in FORBIDDEN_PATH_PREFIXES):
         return False
-    if posixpath.basename(lower) in FORBIDDEN_FILENAMES:
+    basename = posixpath.basename(lower)
+    if basename in FORBIDDEN_FILENAMES:
+        return False
+    if basename.startswith(".env.") and basename not in SAFE_ENV_TEMPLATES:
+        return False
+    if any(part == ".env" or (part.startswith(".env.") and part not in SAFE_ENV_TEMPLATES) for part in lower.split("/")):
         return False
     return True

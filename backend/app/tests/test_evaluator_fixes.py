@@ -1,0 +1,367 @@
+"""Tests for evaluator fixes: offline sandbox deps, approval gate, AST scanner, recovery, and metrics."""
+
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from app.config import get_settings
+from app.models.models import AuditLog, JobStatus, Repository, WorkflowFailure
+from app.services.approval_service import ApprovalError, process_human_decision
+from app.services.docker_validator import (
+    _parse_pytest_summary,
+    _prepare_sandbox_wheelhouse,
+    _run_pytest_in_docker,
+    validate_patch_in_sandbox,
+)
+from app.services.patch_validator import validate_patch
+from app.services.pr_creator import create_pull_request_for_failure
+from app.services.security_scanner import run_security_scan, scan_python_ast_for_security_risks
+from app.workers.pipeline_worker import _acquire_poller_lock, recover_interrupted_jobs
+
+
+def test_parse_pytest_summary_counts_and_collection_error():
+    before = _parse_pytest_summary(
+        "FAILED tests/test_calc.py::test_discount\n=== 1 failed, 3 passed in 0.14s ===\n",
+        exit_code=1,
+    )
+    assert before["passed"] == 3
+    assert before["failed"] == 1
+    assert before["executed"] == 4
+    assert before["pass_rate"] == 75.0
+    assert before["collection_error"] is False
+
+    after = _parse_pytest_summary("=== 4 passed in 0.09s ===\n", exit_code=0)
+    assert after["passed"] == 4
+    assert after["executed"] == 4
+    assert after["pass_rate"] == 100.0
+
+    err = _parse_pytest_summary("ImportError while importing test module\n", exit_code=2)
+    assert err["executed"] == 0
+    assert err["pass_rate"] == 0.0
+    assert err["collection_error"] is True
+
+
+def test_strict_docker_sandbox_blocks_host_fallback(monkeypatch):
+    sample_repo = Path(__file__).resolve().parents[3] / "sample-repo"
+    patch_diff = (
+        "--- a/app/calculator.py\n"
+        "+++ b/app/calculator.py\n"
+        "@@ -9,5 +9,5 @@\n"
+        " def calculate_discount(price: float, discount_percent: float) -> float:\n"
+        "     \"\"\"Apply a percentage discount to price.\"\"\"\n"
+        "     if price < 0 or not (0 <= discount_percent <= 100):\n"
+        "         raise ValueError(\"Invalid price or discount percentage\")\n"
+        "-    return round(price + (price * discount_percent / 100), 2)\n"
+        "+    return round(price - (price * discount_percent / 100), 2)\n"
+    )
+    monkeypatch.setenv("DOCKER_ENABLED", "false")
+    monkeypatch.setenv("REQUIRE_DOCKER_SANDBOX", "true")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="REQUIRE_DOCKER_SANDBOX=true"):
+            validate_patch_in_sandbox(sample_repo, patch_diff)
+    finally:
+        monkeypatch.setenv("REQUIRE_DOCKER_SANDBOX", "false")
+        get_settings.cache_clear()
+
+
+def test_sandbox_records_health_comparison_on_sample_repo():
+    sample_repo = Path(__file__).resolve().parents[3] / "sample-repo"
+    patch_diff = (
+        "--- a/app/calculator.py\n"
+        "+++ b/app/calculator.py\n"
+        "@@ -9,5 +9,5 @@\n"
+        " def calculate_discount(price: float, discount_percent: float) -> float:\n"
+        "     \"\"\"Apply a percentage discount to price.\"\"\"\n"
+        "     if price < 0 or not (0 <= discount_percent <= 100):\n"
+        "         raise ValueError(\"Invalid price or discount percentage\")\n"
+        "-    return round(price + (price * discount_percent / 100), 2)\n"
+        "+    return round(price - (price * discount_percent / 100), 2)\n"
+    )
+    result = validate_patch_in_sandbox(sample_repo, patch_diff)
+    health = result["health_comparison"]
+    assert health["before_passed"] == 3
+    assert health["before_total"] == 4
+    assert health["before_pct"] == 75.0
+    assert health["after_passed"] == 4
+    assert health["after_total"] == 4
+    assert health["after_pct"] == 100.0
+    assert health["delta_pct"] == 25.0
+
+
+def test_offline_wheelhouse_mounted_into_docker_pytest(tmp_path, monkeypatch):
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    (ws / "requirements.txt").write_text("requests==2.32.0\n", encoding="utf-8")
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    (wheels / "requests-2.32.0-py3-none-any.whl").write_bytes(b"fake")
+
+    monkeypatch.setenv("SANDBOX_WHEELHOUSE_DIR", str(wheels))
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        selected = _prepare_sandbox_wheelhouse(ws, tmp_path, settings)
+        assert selected == wheels
+
+        with patch("app.services.docker_validator._exec_command") as mock_exec:
+            mock_exec.return_value = {"exit_code": 0, "passed": True, "output": "", "timed_out": False}
+            _run_pytest_in_docker(ws, settings, wheelhouse_dir=selected)
+            cmd = mock_exec.call_args.args[0]
+            assert "--network=none" in cmd
+            assert any("/wheelhouse:ro" in arg for arg in cmd)
+            assert any("--find-links=/wheelhouse" in arg for arg in cmd)
+    finally:
+        monkeypatch.delenv("SANDBOX_WHEELHOUSE_DIR", raising=False)
+        get_settings.cache_clear()
+
+
+def test_control_plane_auth_enforced_when_token_configured(client, monkeypatch):
+    monkeypatch.setenv("DASHBOARD_API_TOKEN", "top-secret-token")
+    get_settings.cache_clear()
+    try:
+        status_resp = client.get("/api/status")
+        assert status_resp.status_code == 200
+        assert status_resp.json()["api_auth_enabled"] is True
+
+        unauth = client.post(
+            "/api/demo/trigger?run_sync=false",
+            json={"repository_full_name": "patchguard-demo/sample-python-app"},
+        )
+        assert unauth.status_code == 401
+
+        wrong = client.get(
+            "/api/audit-logs",
+            headers={"Authorization": "Bearer wrong-token"},
+        )
+        assert wrong.status_code == 401
+
+        with patch("app.api.routes.run_repair_pipeline"):
+            ok = client.post(
+                "/api/demo/trigger?run_sync=false",
+                json={"repository_full_name": "patchguard-demo/sample-python-app"},
+                headers={"Authorization": "Bearer top-secret-token"},
+            )
+            assert ok.status_code == 201
+    finally:
+        monkeypatch.delenv("DASHBOARD_API_TOKEN", raising=False)
+        get_settings.cache_clear()
+
+
+def test_pr_creator_handles_added_and_deleted_files(db_session, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_mockedtoken12345678901234567890")
+    get_settings.cache_clear()
+
+    repo = Repository(
+        full_name="acme/files-ops",
+        owner="acme",
+        name="files-ops",
+        default_branch="main",
+        language="Python",
+    )
+    db_session.add(repo)
+    db_session.flush()
+
+    patch_diff = (
+        "--- /dev/null\n"
+        "+++ b/app/new_helper.py\n"
+        "@@ -0,0 +1,2 @@\n"
+        "+def ok():\n"
+        "+    return True\n"
+        "--- a/app/obsolete.py\n"
+        "+++ /dev/null\n"
+        "@@ -1 +0,0 @@\n"
+        "-OLD = 1\n"
+    )
+    failure = WorkflowFailure(
+        repository_id=repo.id,
+        github_run_id="991122",
+        workflow_name="CI",
+        branch="main",
+        commit_sha="1234567890abcdef",
+        status=JobStatus.APPROVED,
+        is_demo=False,
+        approved_by="alice",
+        patch_diff=patch_diff,
+        diagnosis_json={"error_classification": "TEST_FAILURE", "root_cause": "Missing helper"},
+        sandbox_result_json={"baseline": {"exit_code": 1}, "patched": {"exit_code": 0}},
+        security_scan_json={"passed": True},
+    )
+    db_session.add(failure)
+    db_session.commit()
+
+    try:
+        with patch("app.services.pr_creator.GitHubClient") as mock_gh_cls:
+            gh = mock_gh_cls.return_value
+            gh.is_configured = True
+            gh.get_branch_sha.return_value = "basesha123"
+            gh.get_file_content.return_value = {
+                "path": "app/obsolete.py",
+                "sha": "oldfilesha",
+                "content": "OLD = 1\n",
+            }
+            gh.create_pull_request.return_value = {
+                "number": 88,
+                "html_url": "https://github.com/acme/files-ops/pull/88",
+            }
+
+            updated = create_pull_request_for_failure(db_session, failure)
+            assert updated.status == JobStatus.PR_CREATED
+            gh.get_file_content.assert_called_once_with("acme/files-ops", "app/obsolete.py", ref=updated.pr_branch)
+            gh.update_file.assert_called_once()
+            assert gh.update_file.call_args.kwargs["file_path"] == "app/new_helper.py"
+            assert gh.update_file.call_args.kwargs["sha"] is None
+            gh.delete_file.assert_called_once()
+            assert gh.delete_file.call_args.kwargs["file_path"] == "app/obsolete.py"
+            assert gh.delete_file.call_args.kwargs["sha"] == "oldfilesha"
+    finally:
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        get_settings.cache_clear()
+
+
+def test_approval_gate_requires_override_when_checks_failed(db_session):
+    repo = Repository(
+        full_name="acme/gate-check",
+        owner="acme",
+        name="gate-check",
+        default_branch="main",
+        language="Python",
+    )
+    db_session.add(repo)
+    db_session.flush()
+
+    failure = WorkflowFailure(
+        repository_id=repo.id,
+        github_run_id="gate-1",
+        workflow_name="CI",
+        branch="main",
+        commit_sha="abcdef1234",
+        status=JobStatus.AWAITING_APPROVAL,
+        sandbox_result_json={"passed": False},
+        security_scan_json={"passed": True},
+    )
+    db_session.add(failure)
+    db_session.commit()
+
+    with pytest.raises(ApprovalError, match="override_failed_checks=true"):
+        process_human_decision(
+            db=db_session,
+            failure=failure,
+            decision="approve",
+            reviewer="alice",
+            comment=None,
+            confirmed=True,
+            override_failed_checks=False,
+        )
+
+    approved = process_human_decision(
+        db=db_session,
+        failure=failure,
+        decision="approve",
+        reviewer="alice",
+        comment="Known non-blocking failure",
+        confirmed=True,
+        override_failed_checks=True,
+    )
+    assert approved.status == JobStatus.APPROVED
+    audit = db_session.query(AuditLog).filter_by(failure_id=failure.id).order_by(AuditLog.id.desc()).first()
+    assert audit is not None
+    assert audit.event_type == "PATCH_APPROVED_OVERRIDE"
+
+
+def test_ast_security_scanner_and_env_path_rules(tmp_path):
+    # SafeLoader should NOT be flagged, whereas multi-line shell=True and getattr(os, "system") MUST be flagged.
+    safe_yaml_diff = (
+        "--- a/app/cfg.py\n"
+        "+++ b/app/cfg.py\n"
+        "@@ -1 +1,2 @@\n"
+        " import yaml\n"
+        "+data = yaml.load(raw, Loader=yaml.SafeLoader)\n"
+    )
+    assert validate_patch(safe_yaml_diff)["valid"] is True
+
+    multiline_attack_diff = (
+        "--- a/app/runner.py\n"
+        "+++ b/app/runner.py\n"
+        "@@ -1,2 +1,7 @@\n"
+        " import subprocess\n"
+        "+def run(cmd):\n"
+        "+    return subprocess.run(\n"
+        "+        cmd,\n"
+        "+        shell=True,\n"
+        "+    )\n"
+    )
+    assert validate_patch(multiline_attack_diff)["valid"] is False
+
+    obfuscated = scan_python_ast_for_security_risks("import os\ngetattr(os, 'system')('id')\n", "app/x.py")
+    assert any(f["rule"] == "dynamic_dangerous_attr" for f in obfuscated)
+
+    # .env.example is allowed, while .env.local and config/.env are blocked.
+    env_example_diff = "--- a/.env.example\n+++ b/.env.example\n@@ -1 +1 @@\n-A=1\n+A=2\n"
+    assert validate_patch(env_example_diff)["valid"] is True
+
+    env_local_diff = "--- a/config/.env.local\n+++ b/config/.env.local\n@@ -1 +1 @@\n-A=1\n+A=2\n"
+    assert validate_patch(env_local_diff)["valid"] is False
+
+    # AST scan scoped to touched lines ignores pre-existing untouched issues in the same file.
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "legacy.py").write_text("def legacy():\n    return eval('1+1')\n\ndef add(a, b):\n    return a - b\n", encoding="utf-8")
+    clean_fix_diff = (
+        "--- a/app/legacy.py\n"
+        "+++ b/app/legacy.py\n"
+        "@@ -4,2 +4,2 @@\n"
+        " def add(a, b):\n"
+        "-    return a - b\n"
+        "+    return a + b\n"
+    )
+    sec = run_security_scan(tmp_path, clean_fix_diff)
+    assert sec["passed"] is True
+
+
+def test_recover_interrupted_jobs_and_poller_lock(db_session, tmp_path):
+    repo = Repository(
+        full_name="acme/recovery",
+        owner="acme",
+        name="recovery",
+        default_branch="main",
+        language="Python",
+    )
+    db_session.add(repo)
+    db_session.flush()
+
+    f1 = WorkflowFailure(
+        repository_id=repo.id,
+        github_run_id="rec-1",
+        workflow_name="CI",
+        branch="main",
+        commit_sha="aaa111",
+        status=JobStatus.VALIDATING,
+    )
+    f2 = WorkflowFailure(
+        repository_id=repo.id,
+        github_run_id="rec-2",
+        workflow_name="CI",
+        branch="main",
+        commit_sha="bbb222",
+        status=JobStatus.APPROVED,
+        pr_url=None,
+    )
+    db_session.add_all([f1, f2])
+    db_session.commit()
+
+    count = recover_interrupted_jobs(db_session=db_session)
+    assert count == 2
+    db_session.refresh(f1)
+    db_session.refresh(f2)
+    assert f1.status == JobStatus.FAILED
+    assert f2.status == JobStatus.FAILED
+
+    lock_file = tmp_path / "poller.lock"
+    lock1 = _acquire_poller_lock(lock_path=lock_file)
+    assert lock1 is not None
+    try:
+        lock2 = _acquire_poller_lock(lock_path=lock_file)
+        assert lock2 is None
+    finally:
+        lock1.close()

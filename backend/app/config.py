@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     GITHUB_API_BASE: str = "https://api.github.com"
 
     # Security & Allowlisting
+    DASHBOARD_API_TOKEN: str = ""  # Optional bearer/API token protecting mutating control-plane endpoints
     ALLOWED_REPOSITORIES: str = ""  # Comma-separated owner/repo list; empty means allow connected repos
     ALLOW_DEMO_MODE: bool = True
     MAX_PATCH_LINES: int = 300
@@ -61,6 +62,9 @@ class Settings(BaseSettings):
     SANDBOX_CPU_QUOTA: int = 50000  # 50% of 1 CPU
     SANDBOX_PIDS_LIMIT: int = 128
     DOCKER_ENABLED: bool = True
+    REQUIRE_DOCKER_SANDBOX: bool = False
+    SANDBOX_WHEELHOUSE_DIR: str = ""
+    SANDBOX_PREFETCH_WHEELS: bool = True
 
     # Timeouts & Auto-Polling
     AI_TIMEOUT_SECONDS: int = 60
@@ -108,6 +112,10 @@ class Settings(BaseSettings):
     @property
     def webhook_secret_configured(self) -> bool:
         return bool(self.GITHUB_WEBHOOK_SECRET and self.GITHUB_WEBHOOK_SECRET.strip())
+
+    @property
+    def dashboard_auth_enabled(self) -> bool:
+        return bool(self.DASHBOARD_API_TOKEN and self.DASHBOARD_API_TOKEN.strip())
 
 
 @lru_cache
