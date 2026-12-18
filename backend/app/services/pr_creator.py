@@ -3,7 +3,7 @@
 import logging
 import tempfile
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
 from unidiff import PatchSet
@@ -11,8 +11,10 @@ from unidiff import PatchSet
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models.models import AuditLog, ExecutionHistory, JobStatus, WorkflowFailure
-from app.services.docker_validator import apply_unified_diff_to_dir
+from app.services.docker_validator import apply_unified_diff_to_dir, validate_patch_in_sandbox
 from app.services.github_client import GitHubAPIError, GitHubClient
+from app.services.patch_preparation import prepare_patch
+from app.services.security_scanner import run_security_scan
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +23,11 @@ class PRCreationError(Exception):
     """Raised when PR creation cannot proceed."""
 
 
-def build_pr_body(failure: WorkflowFailure) -> str:
+def build_pr_body(
+    failure: WorkflowFailure,
+    rebased_from_sha: Optional[str] = None,
+    rebased_to_sha: Optional[str] = None,
+) -> str:
     """Build a structured pull request description with diagnosis, patch summary, and test results."""
     diagnosis = failure.diagnosis_json or {}
     sandbox = failure.sandbox_result_json or {}
@@ -37,6 +43,12 @@ def build_pr_body(failure: WorkflowFailure) -> str:
             f"- **Test Health (Before → After):** `{health.get('before_pct')}%` "
             f"({health.get('before_passed')}/{health.get('before_total')}) → "
             f"`{health.get('after_pct')}%` ({health.get('after_passed')}/{health.get('after_total')})\n"
+        )
+    rebase_line = ""
+    if rebased_from_sha and rebased_to_sha and rebased_from_sha != rebased_to_sha:
+        rebase_line = (
+            f"- **Rebased & Re-validated:** Base branch advanced from "
+            f"`{rebased_from_sha[:7]}` to `{rebased_to_sha[:7]}`; patch realigned and re-verified.\n"
         )
 
     return (
@@ -54,6 +66,7 @@ def build_pr_body(failure: WorkflowFailure) -> str:
         f"- **Baseline pytest exit code:** `{baseline_exit}`\n"
         f"- **Patched pytest exit code:** `{patched_exit}`\n"
         f"{health_line}"
+        f"{rebase_line}"
         f"- **Security Scan (`pip-audit` + static checks):** `{'PASSED' if sec_passed else 'FAILED'}`\n"
         f"- **Auto-Merge:** Disabled (human review required before merging)\n"
     )
@@ -80,8 +93,9 @@ def create_pull_request_for_failure(db: Session, failure: WorkflowFailure) -> Wo
 
     client = GitHubClient()
     if not failure.is_demo and client.is_configured:
-        pr_data = _create_real_github_pr(
+        pr_data, pr_body = _create_real_github_pr(
             client=client,
+            failure=failure,
             repo_name=repo_name,
             base_branch=base_branch,
             repair_branch=repair_branch,
@@ -169,6 +183,7 @@ def run_pr_creation_background(failure_id: int) -> None:
 
 def _create_real_github_pr(
     client: GitHubClient,
+    failure: WorkflowFailure,
     repo_name: str,
     base_branch: str,
     repair_branch: str,
@@ -176,13 +191,57 @@ def _create_real_github_pr(
     pr_title: str,
     pr_body: str,
     failure_id: int,
-) -> Dict[str, Any]:
-    """Create branch, update patched files via GitHub Contents API, and open PR."""
+) -> tuple[Dict[str, Any], str]:
+    """
+    Rebase patch onto latest base_branch HEAD with strict source verification and
+    sandbox re-validation when base_branch has moved, then commit and open PR.
+    """
     try:
         base_sha = client.get_branch_sha(repo_name, base_branch)
-        client.create_branch(repo_name, repair_branch, base_sha)
+        head_drifted = bool(
+            failure.commit_sha and failure.commit_sha.strip("0") and base_sha != failure.commit_sha
+        )
+        effective_diff = patch_diff
+        effective_body = pr_body
 
-        patch_set = PatchSet(patch_diff)
+        # Strategy 2: when base_branch advanced, re-verify & re-validate against full latest HEAD archive if available.
+        if head_drifted:
+            with tempfile.TemporaryDirectory(prefix="pg_rebase_") as reval_tmp:
+                reval_dir = Path(reval_tmp)
+                if client.download_repo_archive(repo_name, base_sha, reval_dir) is True:
+                    rebased_diff, reval_report = prepare_patch(effective_diff, reval_dir)
+                    if not reval_report.get("valid"):
+                        errors = "; ".join(reval_report.get("errors", ["Patch conflicts with latest commit."]))
+                        raise PRCreationError(
+                            f"Base branch '{base_branch}' advanced to {base_sha[:7]} and patch conflicts: {errors}"
+                        )
+                    reval_sandbox = validate_patch_in_sandbox(reval_dir, rebased_diff)
+                    reval_sec = run_security_scan(
+                        repo_dir=reval_dir,
+                        patch_diff=rebased_diff,
+                        secrets_redacted_count=failure.secrets_redacted_count or 0,
+                        sandbox_pip_audit=reval_sandbox.get("pip_audit"),
+                    )
+                    failure.patch_diff = rebased_diff
+                    failure.patch_validation_json = reval_report
+                    failure.before_after_json = reval_report.get("before_after", [])
+                    failure.sandbox_result_json = reval_sandbox
+                    failure.security_scan_json = reval_sec
+
+                    if not reval_sandbox.get("passed") or not reval_sec.get("passed"):
+                        raise PRCreationError(
+                            f"Base branch '{base_branch}' advanced to {base_sha[:7]} and re-validation "
+                            f"failed (sandbox_passed={reval_sandbox.get('passed')}, "
+                            f"security_passed={reval_sec.get('passed')})."
+                        )
+                    effective_diff = rebased_diff
+                    effective_body = build_pr_body(
+                        failure,
+                        rebased_from_sha=failure.commit_sha,
+                        rebased_to_sha=base_sha,
+                    )
+
+        patch_set = PatchSet(effective_diff)
         with tempfile.TemporaryDirectory(prefix="pg_pr_") as tmp:
             tmp_dir = Path(tmp)
             file_shas: Dict[str, str] = {}
@@ -190,13 +249,25 @@ def _create_real_github_pr(
             for pf in patch_set:
                 if pf.is_added_file:
                     continue
-                file_info = client.get_file_content(repo_name, pf.path, ref=repair_branch)
+                file_info = client.get_file_content(repo_name, pf.path, ref=base_sha)
                 file_shas[pf.path] = file_info["sha"]
                 target = tmp_dir / pf.path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(file_info["content"], encoding="utf-8")
 
-            modified_files = apply_unified_diff_to_dir(tmp_dir, patch_diff)
+            # Strict source-verified rebase against latest fetched base files before creating a remote branch.
+            rebased_diff, val_report = prepare_patch(effective_diff, tmp_dir)
+            if not val_report.get("valid"):
+                errors = "; ".join(val_report.get("errors", ["Patch conflicts with latest commit."]))
+                raise PRCreationError(
+                    f"Base branch '{base_branch}' advanced to {base_sha[:7]} and patch conflicts: {errors}"
+                )
+            effective_diff = rebased_diff
+            failure.patch_diff = rebased_diff
+
+            modified_files = apply_unified_diff_to_dir(tmp_dir, effective_diff)
+
+            client.create_branch(repo_name, repair_branch, base_sha)
             commit_msg = f"PatchGuard: automated fix for failure #{failure_id}"
             for rel_path in modified_files:
                 target_file = tmp_dir / rel_path
@@ -222,12 +293,13 @@ def _create_real_github_pr(
                         sha=file_shas.get(rel_path),
                     )
 
-        return client.create_pull_request(
+        pr_data = client.create_pull_request(
             full_name=repo_name,
             title=pr_title,
-            body=pr_body,
+            body=effective_body,
             head=repair_branch,
             base=base_branch,
         )
-    except GitHubAPIError as exc:
+        return pr_data, effective_body
+    except (GitHubAPIError, ValueError) as exc:
         raise PRCreationError(f"GitHub PR creation failed: {exc}") from exc

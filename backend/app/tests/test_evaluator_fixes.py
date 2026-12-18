@@ -12,12 +12,13 @@ from app.services.docker_validator import (
     _parse_pytest_summary,
     _prepare_sandbox_wheelhouse,
     _run_pytest_in_docker,
+    apply_unified_diff_to_dir,
     validate_patch_in_sandbox,
 )
 from app.services.gemini_analyzer import _sanitize_untrusted_logs
 from app.services.log_retriever import extract_error_focused_logs
 from app.services.patch_validator import validate_patch
-from app.services.pr_creator import create_pull_request_for_failure
+from app.services.pr_creator import PRCreationError, create_pull_request_for_failure
 from app.services.security_scanner import run_security_scan, scan_python_ast_for_security_risks
 from app.workers.pipeline_worker import _acquire_poller_lock, recover_interrupted_jobs
 
@@ -210,7 +211,7 @@ def test_pr_creator_handles_added_and_deleted_files(db_session, monkeypatch):
 
             updated = create_pull_request_for_failure(db_session, failure)
             assert updated.status == JobStatus.PR_CREATED
-            gh.get_file_content.assert_called_once_with("acme/files-ops", "app/obsolete.py", ref=updated.pr_branch)
+            gh.get_file_content.assert_called_once_with("acme/files-ops", "app/obsolete.py", ref="basesha123")
             gh.update_file.assert_called_once()
             assert gh.update_file.call_args.kwargs["file_path"] == "app/new_helper.py"
             assert gh.update_file.call_args.kwargs["sha"] is None
@@ -402,3 +403,236 @@ def test_error_focused_log_windowing_preserves_early_traceback():
     sanitized = _sanitize_untrusted_logs(injected)
     assert "[FILTERED_LOG_TEXT]" in sanitized
     assert "AssertionError: assert 120.0 == 80.0" in sanitized
+
+
+def test_apply_unified_diff_rejects_stale_context_mismatch(tmp_path):
+    target = tmp_path / "app" / "calc.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("def calc(x):\n    return x * 2\n", encoding="utf-8")
+
+    stale_diff = (
+        "--- a/app/calc.py\n"
+        "+++ b/app/calc.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " def calc(x):\n"
+        "-    return x + 2\n"
+        "+    return x - 2\n"
+    )
+    with pytest.raises(ValueError, match="Patch conflict"):
+        apply_unified_diff_to_dir(tmp_path, stale_diff)
+
+
+def test_pr_creator_strategy2_rebases_and_revalidates_when_head_drifts(db_session, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_mockedtoken12345678901234567890")
+    get_settings.cache_clear()
+
+    repo = Repository(
+        full_name="acme/rebase-ok",
+        owner="acme",
+        name="rebase-ok",
+        default_branch="main",
+        language="Python",
+    )
+    db_session.add(repo)
+    db_session.flush()
+
+    original_diff = (
+        "--- a/app/calculator.py\n"
+        "+++ b/app/calculator.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " def discount(price, pct):\n"
+        "-    return round(price + (price * pct / 100), 2)\n"
+        "+    return round(price - (price * pct / 100), 2)\n"
+    )
+    failure = WorkflowFailure(
+        repository_id=repo.id,
+        github_run_id="rebase-1",
+        workflow_name="CI",
+        branch="main",
+        commit_sha="oldsha1111111111",
+        status=JobStatus.APPROVED,
+        is_demo=False,
+        approved_by="alice",
+        patch_diff=original_diff,
+        diagnosis_json={"error_classification": "TEST_FAILURE", "root_cause": "Wrong sign"},
+        sandbox_result_json={"baseline": {"exit_code": 1}, "patched": {"exit_code": 0}},
+        security_scan_json={"passed": True},
+    )
+    db_session.add(failure)
+    db_session.commit()
+
+    shifted_source = (
+        "# Added by newer commit on main\n"
+        "# Extra header line\n\n"
+        "def discount(price, pct):\n"
+        "    return round(price + (price * pct / 100), 2)\n"
+    )
+    test_source = (
+        "from app.calculator import discount\n\n"
+        "def test_discount():\n"
+        "    assert discount(100.0, 20) == 80.0\n"
+    )
+
+    def fake_download_archive(full_name, ref, target_dir):
+        (target_dir / "app").mkdir(parents=True, exist_ok=True)
+        (target_dir / "tests").mkdir(parents=True, exist_ok=True)
+        (target_dir / "app" / "__init__.py").write_text("", encoding="utf-8")
+        (target_dir / "app" / "calculator.py").write_text(shifted_source, encoding="utf-8")
+        (target_dir / "tests" / "test_calc.py").write_text(test_source, encoding="utf-8")
+        return True
+
+    try:
+        with patch("app.services.pr_creator.GitHubClient") as mock_gh_cls:
+            gh = mock_gh_cls.return_value
+            gh.is_configured = True
+            gh.get_branch_sha.return_value = "newsha2222222222"
+            gh.download_repo_archive.side_effect = fake_download_archive
+            gh.get_file_content.return_value = {
+                "path": "app/calculator.py",
+                "sha": "newfilesha",
+                "content": shifted_source,
+            }
+            gh.create_pull_request.return_value = {
+                "number": 99,
+                "html_url": "https://github.com/acme/rebase-ok/pull/99",
+            }
+
+            updated = create_pull_request_for_failure(db_session, failure)
+            assert updated.status == JobStatus.PR_CREATED
+            assert updated.pr_number == 99
+            assert "Rebased & Re-validated" in (updated.pr_body or "")
+            assert "@@ -2,4 +2,4 @@" in (updated.patch_diff or "")
+            assert updated.sandbox_result_json["health_comparison"]["after_pct"] == 100.0
+            committed_content = gh.update_file.call_args.kwargs["content"]
+            assert "# Added by newer commit on main" in committed_content
+            assert "return round(price - (price * pct / 100), 2)" in committed_content
+    finally:
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        get_settings.cache_clear()
+
+
+def test_pr_creator_strategy2_rejects_conflicting_base_commit_without_creating_branch(db_session, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_mockedtoken12345678901234567890")
+    get_settings.cache_clear()
+
+    repo = Repository(
+        full_name="acme/rebase-conflict",
+        owner="acme",
+        name="rebase-conflict",
+        default_branch="main",
+        language="Python",
+    )
+    db_session.add(repo)
+    db_session.flush()
+
+    failure = WorkflowFailure(
+        repository_id=repo.id,
+        github_run_id="rebase-2",
+        workflow_name="CI",
+        branch="main",
+        commit_sha="oldsha1111111111",
+        status=JobStatus.APPROVED,
+        is_demo=False,
+        approved_by="alice",
+        patch_diff=(
+            "--- a/app/calculator.py\n"
+            "+++ b/app/calculator.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " def discount(price, pct):\n"
+            "-    return round(price + (price * pct / 100), 2)\n"
+            "+    return round(price - (price * pct / 100), 2)\n"
+        ),
+        diagnosis_json={"error_classification": "TEST_FAILURE", "root_cause": "Wrong sign"},
+        sandbox_result_json={"baseline": {"exit_code": 1}, "patched": {"exit_code": 0}},
+        security_scan_json={"passed": True},
+    )
+    db_session.add(failure)
+    db_session.commit()
+
+    try:
+        with patch("app.services.pr_creator.GitHubClient") as mock_gh_cls:
+            gh = mock_gh_cls.return_value
+            gh.is_configured = True
+            gh.get_branch_sha.return_value = "newsha3333333333"
+            gh.get_file_content.return_value = {
+                "path": "app/calculator.py",
+                "sha": "conflictsha",
+                "content": "def discount(price, pct):\n    return price * (1 - pct / 100)\n",
+            }
+
+            with pytest.raises(PRCreationError, match="conflicts"):
+                create_pull_request_for_failure(db_session, failure)
+            gh.create_branch.assert_not_called()
+            gh.create_pull_request.assert_not_called()
+    finally:
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        get_settings.cache_clear()
+
+
+def test_pr_creator_strategy2_rejects_when_revalidation_fails_on_new_head(db_session, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_mockedtoken12345678901234567890")
+    get_settings.cache_clear()
+
+    repo = Repository(
+        full_name="acme/rebase-reval-fail",
+        owner="acme",
+        name="rebase-reval-fail",
+        default_branch="main",
+        language="Python",
+    )
+    db_session.add(repo)
+    db_session.flush()
+
+    failure = WorkflowFailure(
+        repository_id=repo.id,
+        github_run_id="rebase-3",
+        workflow_name="CI",
+        branch="main",
+        commit_sha="oldsha1111111111",
+        status=JobStatus.APPROVED,
+        is_demo=False,
+        approved_by="alice",
+        patch_diff=(
+            "--- a/app/calculator.py\n"
+            "+++ b/app/calculator.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " def discount(price, pct):\n"
+            "-    return round(price + (price * pct / 100), 2)\n"
+            "+    return round(price - (price * pct / 100), 2)\n"
+        ),
+        diagnosis_json={"error_classification": "TEST_FAILURE", "root_cause": "Wrong sign"},
+        sandbox_result_json={"baseline": {"exit_code": 1}, "patched": {"exit_code": 0}},
+        security_scan_json={"passed": True},
+    )
+    db_session.add(failure)
+    db_session.commit()
+
+    def fake_download_archive_failing(full_name, ref, target_dir):
+        (target_dir / "app").mkdir(parents=True, exist_ok=True)
+        (target_dir / "tests").mkdir(parents=True, exist_ok=True)
+        (target_dir / "app" / "__init__.py").write_text("", encoding="utf-8")
+        (target_dir / "app" / "calculator.py").write_text(
+            "def discount(price, pct):\n    return round(price + (price * pct / 100), 2)\n",
+            encoding="utf-8",
+        )
+        # Newer commit added a stricter test that fails even with our patch.
+        (target_dir / "tests" / "test_calc.py").write_text(
+            "from app.calculator import discount\n\ndef test_new_req():\n    assert discount(100.0, 20) == 79.0\n",
+            encoding="utf-8",
+        )
+        return True
+
+    try:
+        with patch("app.services.pr_creator.GitHubClient") as mock_gh_cls:
+            gh = mock_gh_cls.return_value
+            gh.is_configured = True
+            gh.get_branch_sha.return_value = "newsha4444444444"
+            gh.download_repo_archive.side_effect = fake_download_archive_failing
+
+            with pytest.raises(PRCreationError, match="re-validation failed"):
+                create_pull_request_for_failure(db_session, failure)
+            gh.create_branch.assert_not_called()
+            gh.create_pull_request.assert_not_called()
+    finally:
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        get_settings.cache_clear()

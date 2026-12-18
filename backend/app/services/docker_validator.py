@@ -66,18 +66,35 @@ def apply_unified_diff_to_dir(target_dir: Path, patch_diff: str) -> List[str]:
 
         for hunk in patched_file:
             hunk_start_idx = max(0, hunk.source_start - int(hunk.source_length > 0))
+            if hunk_start_idx > len(original_lines):
+                raise ValueError(
+                    f"Patch conflict in {rel_path}: hunk start line {hunk.source_start} exceeds file length."
+                )
             while cursor < hunk_start_idx and cursor < len(original_lines):
                 new_lines.append(original_lines[cursor])
                 cursor += 1
 
             for line in hunk:
                 if line.is_context:
-                    if cursor < len(original_lines):
-                        new_lines.append(original_lines[cursor])
-                        cursor += 1
-                    else:
-                        new_lines.append(line.value)
+                    if cursor >= len(original_lines):
+                        raise ValueError(
+                            f"Patch conflict in {rel_path}: unexpected EOF at context line."
+                        )
+                    if original_lines[cursor].rstrip("\r\n") != line.value.rstrip("\r\n"):
+                        raise ValueError(
+                            f"Patch conflict in {rel_path}: context mismatch at line {cursor + 1}."
+                        )
+                    new_lines.append(original_lines[cursor])
+                    cursor += 1
                 elif line.is_removed:
+                    if cursor >= len(original_lines):
+                        raise ValueError(
+                            f"Patch conflict in {rel_path}: unexpected EOF at removed line."
+                        )
+                    if original_lines[cursor].rstrip("\r\n") != line.value.rstrip("\r\n"):
+                        raise ValueError(
+                            f"Patch conflict in {rel_path}: removed line mismatch at line {cursor + 1}."
+                        )
                     cursor += 1
                 elif line.is_added:
                     new_lines.append(line.value)
