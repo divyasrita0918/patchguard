@@ -18,7 +18,7 @@ from app.services.docker_validator import validate_patch_in_sandbox
 from app.services.documentation_search import search_documentation
 from app.services.gemini_analyzer import analyze_failure_with_gemini
 from app.services.github_client import GitHubAPIError, GitHubClient
-from app.services.log_retriever import retrieve_workflow_logs
+from app.services.log_retriever import extract_error_focused_logs, retrieve_workflow_logs
 from app.services.patch_preparation import prepare_patch
 from app.services.security_scanner import run_security_scan
 
@@ -118,7 +118,7 @@ def run_repair_pipeline(failure_id: int, db_session: Optional[Session] = None) -
             repo_dir=repo_dir,
             diagnosis=diagnosis,
             doc_references=docs,
-            logs=logs[-4000:],
+            logs=extract_error_focused_logs(logs, max_chars=4000),
             is_demo=failure.is_demo,
         )
         failure.patch_diff = patch_result.get("patch_diff", "")

@@ -2,16 +2,33 @@
 
 import logging
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 from app.config import get_settings
 from app.services.github_client import GitHubAPIError, GitHubClient
 from app.services.security_scanner import redact_secrets
 
 logger = logging.getLogger(__name__)
+
+ERROR_ANCHOR_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(r"Traceback \(most recent call last\):"),
+    re.compile(r"^(?:FAILED|ERROR)\s+"),
+    re.compile(r"^=+\s*(?:FAILURES|ERRORS|short test summary info)\s*=+"),
+    re.compile(r"^=+\s*\d+\s+(?:failed|errors?).*=+"),
+    re.compile(r"^E\s{2,}"),
+    re.compile(
+        r"\b(?:AssertionError|ImportError|ModuleNotFoundError|SyntaxError|IndentationError|"
+        r"NameError|TypeError|ValueError|KeyError|AttributeError|RuntimeError|"
+        r"FileNotFoundError|ZeroDivisionError|OSError)\b"
+    ),
+    re.compile(r"^##\[error\]|^::error"),
+    re.compile(r"Process completed with exit code [1-9]\d*"),
+)
+STEP_HEADER_PATTERN = re.compile(r"^===\s+.+\s+===$")
 
 
 def retrieve_workflow_logs(
@@ -77,8 +94,107 @@ def _capture_local_pytest_failure(repo_dir: Path) -> str:
         return f"Failed to execute local pytest: {exc}"
 
 
-def _trim_logs(logs: str, max_chars: int = 24000) -> str:
-    """Keep the tail of logs (where failures appear) within max_chars."""
+def extract_error_focused_logs(
+    logs: str,
+    max_chars: int = 16000,
+    context_before: int = 15,
+    context_after: int = 25,
+    tail_chars: int = 2000,
+) -> str:
+    """
+    Extract high-signal error windows (stack traces, pytest failures, and summary tail)
+    from large CI logs so earlier failures are preserved without overflowing LLM context.
+    """
+    if not logs or max_chars <= 0:
+        return ""
     if len(logs) <= max_chars:
         return logs
-    return "... [earlier logs truncated] ...\n\n" + logs[-max_chars:]
+
+    lines = logs.splitlines()
+    anchor_indices = [
+        idx
+        for idx, line in enumerate(lines)
+        if any(pat.search(line) for pat in ERROR_ANCHOR_PATTERNS)
+    ]
+
+    if not anchor_indices:
+        return _tail_truncate(logs, max_chars)
+
+    # Track the latest step header (`=== ... ===`) preceding each line
+    nearest_header: List[Optional[int]] = [None] * len(lines)
+    current_header: Optional[int] = None
+    for idx, line in enumerate(lines):
+        if STEP_HEADER_PATTERN.match(line.strip()):
+            current_header = idx
+        nearest_header[idx] = current_header
+
+    # Build and merge overlapping or nearly-adjacent context windows
+    raw_windows = [
+        (max(0, idx - context_before), min(len(lines) - 1, idx + context_after))
+        for idx in anchor_indices
+    ]
+    merged: List[Tuple[int, int]] = []
+    for start, end in raw_windows:
+        if not merged or start > merged[-1][1] + 4:
+            merged.append((start, end))
+        else:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+
+    tail_budget = min(tail_chars, max_chars // 4) if max_chars >= 800 else 0
+    window_budget = max_chars - tail_budget
+    sep = "\n... [skipped non-error log lines] ...\n"
+
+    chunks: List[str] = []
+    used_chars = 0
+    last_covered_line = -1
+
+    for start, end in merged:
+        block_lines: List[str] = []
+        header_idx = nearest_header[start]
+        if header_idx is not None and header_idx < start and header_idx > last_covered_line:
+            block_lines.append(lines[header_idx])
+        block_lines.extend(lines[start : end + 1])
+        block_text = "\n".join(block_lines)
+
+        prefix = sep if chunks else ""
+        if used_chars + len(prefix) + len(block_text) <= window_budget:
+            chunks.append(prefix + block_text)
+            used_chars += len(prefix) + len(block_text)
+            last_covered_line = end
+        else:
+            remaining = window_budget - used_chars - len(prefix)
+            if remaining > 200:
+                chunks.append(prefix + block_text[:remaining])
+                used_chars += len(prefix) + remaining
+            break
+
+    if not chunks:
+        return _tail_truncate(logs, max_chars)
+
+    extracted = "".join(chunks)
+
+    # Append tail summary if the final lines were not already captured in the last window
+    if last_covered_line < len(lines) - 1 and tail_budget > 100:
+        tail_sep = "\n... [log tail] ...\n"
+        avail_tail = min(tail_budget, max_chars - len(extracted)) - len(tail_sep)
+        if avail_tail > 80:
+            tail_slice = logs[-avail_tail:]
+            nl = tail_slice.find("\n")
+            if nl != -1 and nl < len(tail_slice) - 1:
+                tail_slice = tail_slice[nl + 1 :]
+            if tail_slice.strip() and tail_slice.strip() not in extracted:
+                extracted += tail_sep + tail_slice
+
+    return extracted[:max_chars]
+
+
+def _tail_truncate(logs: str, max_chars: int) -> str:
+    prefix = "... [earlier logs truncated] ...\n\n"
+    if max_chars <= len(prefix):
+        return logs[-max_chars:]
+    return prefix + logs[-(max_chars - len(prefix)) :]
+
+
+def _trim_logs(logs: str, max_chars: int = 24000) -> str:
+    """Keep error-focused windows and tail within max_chars."""
+    return extract_error_focused_logs(logs, max_chars=max_chars)

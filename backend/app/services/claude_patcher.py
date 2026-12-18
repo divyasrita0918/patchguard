@@ -12,6 +12,7 @@ from typing import Any, Dict, List
 import httpx
 
 from app.config import get_settings
+from app.services.log_retriever import extract_error_focused_logs
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +234,7 @@ def _invoke_openai_compatible_patcher(
     """Use an OpenAI-compatible API (DeepSeek / Darkbloom) to generate a minimal unified diff."""
     files_context = _read_affected_files(repo_dir, diagnosis.get("affected_files", []))
     docs_text = "\n".join(f"- {d.get('title')}: {d.get('url')}" for d in doc_references[:3])
+    focused_logs = extract_error_focused_logs(logs, max_chars=4000)
     prompt = (
         "You are PatchGuard's automated code repair engine.\n"
         "Output ONLY a valid unified diff (starting with `--- a/...` and `+++ b/...`) with exact line counts.\n"
@@ -242,7 +244,7 @@ def _invoke_openai_compatible_patcher(
         f"Repair Approach: {diagnosis.get('repair_approach')}\n"
         f"Documentation:\n{docs_text}\n\n"
         f"Repository Files:\n{files_context}\n\n"
-        f"Failure Logs:\n{logs[:4000]}"
+        f"Failure Logs:\n{focused_logs}"
     )
     url = f"{base_url.rstrip('/')}/chat/completions"
     headers = {
@@ -281,6 +283,7 @@ def _invoke_gemini_patcher(
     """Use Google Gemini API to generate a minimal unified diff from diagnosis and source files."""
     files_context = _read_affected_files(repo_dir, diagnosis.get("affected_files", []))
     docs_text = "\n".join(f"- {d.get('title')}: {d.get('url')}" for d in doc_references[:3])
+    focused_logs = extract_error_focused_logs(logs, max_chars=4000)
     prompt = (
         "You are PatchGuard's automated code repair engine.\n"
         "Output ONLY a valid unified diff (starting with `--- a/...` and `+++ b/...`) with exact line counts.\n"
@@ -290,7 +293,7 @@ def _invoke_gemini_patcher(
         f"Repair Approach: {diagnosis.get('repair_approach')}\n"
         f"Documentation:\n{docs_text}\n\n"
         f"Repository Files:\n{files_context}\n\n"
-        f"Failure Logs:\n{logs[:4000]}"
+        f"Failure Logs:\n{focused_logs}"
     )
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     payload = {
@@ -324,6 +327,7 @@ def _invoke_claude_cli(
 ) -> str:
     """Invoke Claude Code CLI in non-interactive print mode to produce a unified diff."""
     docs_text = "\n".join(f"- {d.get('title')}: {d.get('url')}" for d in doc_references[:3])
+    focused_logs = extract_error_focused_logs(logs, max_chars=4000)
     prompt = (
         "You are PatchGuard's automated code repair agent. "
         "Generate ONLY a minimal, valid unified diff (git diff format starting with `diff --git` or `--- a/`). "
@@ -333,7 +337,7 @@ def _invoke_claude_cli(
         f"Repair Approach: {diagnosis.get('repair_approach')}\n"
         f"Affected Files: {', '.join(diagnosis.get('affected_files', []))}\n"
         f"Documentation:\n{docs_text}\n\n"
-        f"Failure Logs:\n{logs[:4000]}"
+        f"Failure Logs:\n{focused_logs}"
     )
 
     env = os.environ.copy()

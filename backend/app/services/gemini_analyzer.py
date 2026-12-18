@@ -8,6 +8,7 @@ from typing import Any, Dict, List
 import httpx
 
 from app.config import get_settings
+from app.services.log_retriever import extract_error_focused_logs
 
 logger = logging.getLogger(__name__)
 
@@ -20,11 +21,11 @@ PROMPT_INJECTION_PATTERNS = [
 
 
 def _sanitize_untrusted_logs(logs: str) -> str:
-    """Neutralize obvious prompt-injection phrases inside untrusted CI logs, keeping the tail."""
+    """Neutralize prompt-injection phrases inside untrusted CI logs and keep error-focused windows."""
     sanitized = logs
     for pat in PROMPT_INJECTION_PATTERNS:
         sanitized = pat.sub("[FILTERED_LOG_TEXT]", sanitized)
-    return sanitized[-16000:]
+    return extract_error_focused_logs(sanitized, max_chars=16000)
 
 
 def _build_diagnosis_prompt(logs: str, repo_full_name: str, workflow_name: str, branch: str) -> str:
