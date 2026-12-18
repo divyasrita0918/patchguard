@@ -2,6 +2,7 @@
 
 import logging
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -93,7 +94,7 @@ def create_pull_request_for_failure(db: Session, failure: WorkflowFailure) -> Wo
 
     client = GitHubClient()
     if not failure.is_demo and client.is_configured:
-        pr_data, pr_body = _create_real_github_pr(
+        pr_data, pr_body, repair_branch = _create_real_github_pr(
             client=client,
             failure=failure,
             repo_name=repo_name,
@@ -181,6 +182,26 @@ def run_pr_creation_background(failure_id: int) -> None:
         db.close()
 
 
+def _create_unique_branch(
+    client: GitHubClient,
+    repo_name: str,
+    preferred_branch: str,
+    base_sha: str,
+) -> str:
+    """Create preferred_branch, appending a short suffix if GitHub reports 422 Reference already exists."""
+    candidate = preferred_branch
+    for attempt in range(4):
+        try:
+            client.create_branch(repo_name, candidate, base_sha)
+            return candidate
+        except GitHubAPIError as exc:
+            already_exists = exc.status_code == 422 or "reference already exists" in str(exc).lower()
+            if not already_exists or attempt == 3:
+                raise
+            candidate = f"{preferred_branch}-{uuid.uuid4().hex[:6]}"
+    return candidate
+
+
 def _create_real_github_pr(
     client: GitHubClient,
     failure: WorkflowFailure,
@@ -191,7 +212,7 @@ def _create_real_github_pr(
     pr_title: str,
     pr_body: str,
     failure_id: int,
-) -> tuple[Dict[str, Any], str]:
+) -> tuple[Dict[str, Any], str, str]:
     """
     Rebase patch onto latest base_branch HEAD with strict source verification and
     sandbox re-validation when base_branch has moved, then commit and open PR.
@@ -267,7 +288,7 @@ def _create_real_github_pr(
 
             modified_files = apply_unified_diff_to_dir(tmp_dir, effective_diff)
 
-            client.create_branch(repo_name, repair_branch, base_sha)
+            actual_branch = _create_unique_branch(client, repo_name, repair_branch, base_sha)
             commit_msg = f"PatchGuard: automated fix for failure #{failure_id}"
             for rel_path in modified_files:
                 target_file = tmp_dir / rel_path
@@ -279,7 +300,7 @@ def _create_real_github_pr(
                         full_name=repo_name,
                         file_path=rel_path,
                         message=commit_msg,
-                        branch=repair_branch,
+                        branch=actual_branch,
                         sha=sha,
                     )
                 else:
@@ -289,7 +310,7 @@ def _create_real_github_pr(
                         file_path=rel_path,
                         content=updated_content,
                         message=commit_msg,
-                        branch=repair_branch,
+                        branch=actual_branch,
                         sha=file_shas.get(rel_path),
                     )
 
@@ -297,9 +318,9 @@ def _create_real_github_pr(
             full_name=repo_name,
             title=pr_title,
             body=effective_body,
-            head=repair_branch,
+            head=actual_branch,
             base=base_branch,
         )
-        return pr_data, effective_body
+        return pr_data, effective_body, actual_branch
     except (GitHubAPIError, ValueError) as exc:
         raise PRCreationError(f"GitHub PR creation failed: {exc}") from exc

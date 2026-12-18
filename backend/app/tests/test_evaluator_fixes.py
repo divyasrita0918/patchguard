@@ -17,6 +17,7 @@ from app.services.docker_validator import (
 )
 from app.services.gemini_analyzer import _sanitize_untrusted_logs
 from app.services.log_retriever import extract_error_focused_logs
+from app.services.github_client import GitHubAPIError
 from app.services.patch_validator import validate_patch
 from app.services.pr_creator import PRCreationError, create_pull_request_for_failure
 from app.services.security_scanner import run_security_scan, scan_python_ast_for_security_risks
@@ -633,6 +634,74 @@ def test_pr_creator_strategy2_rejects_when_revalidation_fails_on_new_head(db_ses
                 create_pull_request_for_failure(db_session, failure)
             gh.create_branch.assert_not_called()
             gh.create_pull_request.assert_not_called()
+    finally:
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        get_settings.cache_clear()
+
+
+def test_pr_creator_generates_unique_branch_when_ref_exists(db_session, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_mockedtoken12345678901234567890")
+    get_settings.cache_clear()
+
+    repo = Repository(
+        full_name="acme/branch-collision",
+        owner="acme",
+        name="branch-collision",
+        default_branch="main",
+        language="Python",
+    )
+    db_session.add(repo)
+    db_session.flush()
+
+    failure = WorkflowFailure(
+        repository_id=repo.id,
+        github_run_id="col-1",
+        workflow_name="CI",
+        branch="main",
+        commit_sha="1234567890abcdef",
+        status=JobStatus.APPROVED,
+        is_demo=False,
+        approved_by="alice",
+        patch_diff=(
+            "--- a/app/calculator.py\n"
+            "+++ b/app/calculator.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " def discount(price, pct):\n"
+            "-    return round(price + (price * pct / 100), 2)\n"
+            "+    return round(price - (price * pct / 100), 2)\n"
+        ),
+        diagnosis_json={"error_classification": "TEST_FAILURE", "root_cause": "Wrong sign"},
+        sandbox_result_json={"baseline": {"exit_code": 1}, "patched": {"exit_code": 0}},
+        security_scan_json={"passed": True},
+    )
+    db_session.add(failure)
+    db_session.commit()
+
+    try:
+        with patch("app.services.pr_creator.GitHubClient") as mock_gh_cls:
+            gh = mock_gh_cls.return_value
+            gh.is_configured = True
+            gh.get_branch_sha.return_value = "1234567890abcdef"
+            gh.get_file_content.return_value = {
+                "path": "app/calculator.py",
+                "sha": "filesha1",
+                "content": "def discount(price, pct):\n    return round(price + (price * pct / 100), 2)\n",
+            }
+            gh.create_branch.side_effect = [
+                GitHubAPIError("Reference already exists", status_code=422),
+                {"ref": "refs/heads/patchguard/fix-fallback"},
+            ]
+            gh.create_pull_request.return_value = {
+                "number": 105,
+                "html_url": "https://github.com/acme/branch-collision/pull/105",
+            }
+
+            updated = create_pull_request_for_failure(db_session, failure)
+            assert updated.status == JobStatus.PR_CREATED
+            assert updated.pr_number == 105
+            assert gh.create_branch.call_count == 2
+            assert updated.pr_branch.startswith(f"patchguard/fix-{failure.id}-1234567-")
+            assert gh.create_pull_request.call_args.kwargs["head"] == updated.pr_branch
     finally:
         monkeypatch.delenv("GITHUB_TOKEN", raising=False)
         get_settings.cache_clear()
