@@ -108,8 +108,9 @@ class GitHubClient:
         full_name: str,
         ref: str,
         target_dir: Path,
-        max_files: int = 500,
-        max_total_bytes: int = 20_000_000,
+        max_files: int = 1000,
+        max_total_bytes: int = 150_000_000,
+        max_file_bytes: int = 50_000_000,
     ) -> bool:
         """Download and safely extract a repository zipball for ref into target_dir."""
         ignored_parts = {".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache"}
@@ -128,7 +129,7 @@ class GitHubClient:
                     rel_parts = parts[1:]
                     if any(part in ("", ".", "..") or part in ignored_parts for part in rel_parts):
                         continue
-                    if info.file_size > 2_000_000:
+                    if info.file_size > max_file_bytes:
                         continue
                     total_bytes += info.file_size
                     if len(entries) >= max_files or total_bytes > max_total_bytes:

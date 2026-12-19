@@ -2,6 +2,7 @@
 
 import logging
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List
 
+import yaml
 from unidiff import PatchSet
 
 from app.config import get_settings
@@ -286,10 +288,77 @@ def _has_requirements(req_file: Path) -> bool:
     return False
 
 
+def _select_requirements_file(workspace: Path) -> Path | None:
+    """Prefer CI-only requirements when present, falling back to requirements.txt."""
+    for name in ("requirements-ci.txt", "requirements.txt"):
+        candidate = workspace / name
+        if _has_requirements(candidate):
+            return candidate
+    return None
+
+
+def _extract_ci_pre_test_scripts(workspace: Path) -> List[str]:
+    """Return safe relative Python pre-test build/export scripts declared before pytest in GitHub workflows."""
+    workflows_dir = workspace / ".github" / "workflows"
+    if not workflows_dir.is_dir():
+        return []
+
+    ws_resolved = workspace.resolve()
+    scripts: List[str] = []
+    wf_files = sorted(list(workflows_dir.glob("*.yml")) + list(workflows_dir.glob("*.yaml")))
+
+    for wf_path in wf_files:
+        try:
+            data = yaml.safe_load(wf_path.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        jobs = data.get("jobs")
+        if not isinstance(jobs, dict):
+            continue
+
+        for job in jobs.values():
+            if not isinstance(job, dict):
+                continue
+            steps = job.get("steps")
+            if not isinstance(steps, list):
+                continue
+
+            pending_scripts: List[str] = []
+            saw_pytest = False
+            for step in steps:
+                if not isinstance(step, dict):
+                    continue
+                run_cmd = step.get("run")
+                if not isinstance(run_cmd, str):
+                    continue
+                if re.search(r"\bpytest\b", run_cmd):
+                    saw_pytest = True
+                    break
+                for line in run_cmd.splitlines():
+                    match = re.fullmatch(r"python(?:3)?\s+([A-Za-z0-9_./-]+\.py)", line.strip())
+                    if not match:
+                        continue
+                    rel_script = posixpath.normpath(match.group(1))
+                    if rel_script.startswith(("/", "..")) or "/../" in rel_script:
+                        continue
+                    target = (workspace / rel_script).resolve()
+                    if target.is_relative_to(ws_resolved) and target.is_file():
+                        pending_scripts.append(rel_script)
+
+            if saw_pytest:
+                for rel_script in pending_scripts:
+                    if rel_script not in scripts:
+                        scripts.append(rel_script)
+
+    return scripts
+
+
 def _prepare_sandbox_wheelhouse(workspace: Path, temp_root: Path, settings: Any) -> Path | None:
     """Return a wheelhouse directory for offline dependency installation inside --network=none."""
-    req_file = workspace / "requirements.txt"
-    if not _has_requirements(req_file):
+    req_file = _select_requirements_file(workspace)
+    if req_file is None:
         return None
 
     configured_dir = (getattr(settings, "SANDBOX_WHEELHOUSE_DIR", "") or "").strip()
@@ -334,6 +403,8 @@ def _run_pytest_in_docker(
     settings: Any,
     wheelhouse_dir: Path | None = None,
 ) -> Dict[str, Any]:
+    pre_scripts = _extract_ci_pre_test_scripts(workspace)
+    mount_mode = "rw" if pre_scripts else "ro"
     cmd = [
         "docker", "run", "--rm",
         "--network=none",
@@ -343,22 +414,29 @@ def _run_pytest_in_docker(
         f"--cpu-quota={settings.SANDBOX_CPU_QUOTA}",
         f"--pids-limit={settings.SANDBOX_PIDS_LIMIT}",
         "--user=1000:1000",
-        "-v", f"{workspace.resolve()}:/workspace:ro",
+        "-v", f"{workspace.resolve()}:/workspace:{mount_mode}",
         "-w", "/workspace",
     ]
-    if wheelhouse_dir is not None and _has_requirements(workspace / "requirements.txt"):
+    req_file = _select_requirements_file(workspace)
+    has_wheelhouse_deps = wheelhouse_dir is not None and req_file is not None
+    if has_wheelhouse_deps:
         cmd.extend(["-v", f"{wheelhouse_dir.resolve()}:/wheelhouse:ro"])
-        cmd.extend([
-            settings.SANDBOX_IMAGE,
-            "sh",
-            "-c",
-            (
+
+    if has_wheelhouse_deps or pre_scripts:
+        shell_parts: List[str] = []
+        pythonpath = "/workspace"
+        if has_wheelhouse_deps and req_file is not None:
+            shell_parts.append(
                 "pip install --quiet --no-index --find-links=/wheelhouse "
-                "--target=/tmp/deps -r /workspace/requirements.txt && "
-                "PYTHONPATH=/workspace:/tmp/deps python -m pytest -v --tb=short "
-                "-o cache_dir=/tmp/pytest_cache"
-            ),
-        ])
+                f"--target=/tmp/deps -r /workspace/{req_file.name}"
+            )
+            pythonpath = "/workspace:/tmp/deps"
+        for rel_script in pre_scripts:
+            shell_parts.append(f"PYTHONPATH={pythonpath} python {rel_script}")
+        shell_parts.append(
+            f"PYTHONPATH={pythonpath} python -m pytest -v --tb=short -o cache_dir=/tmp/pytest_cache"
+        )
+        cmd.extend([settings.SANDBOX_IMAGE, "sh", "-c", " && ".join(shell_parts)])
     else:
         cmd.extend([
             settings.SANDBOX_IMAGE,
@@ -368,14 +446,14 @@ def _run_pytest_in_docker(
 
 
 def _run_pip_audit_in_docker(workspace: Path, settings: Any) -> Dict[str, Any]:
-    req_file = workspace / "requirements.txt"
-    if not req_file.exists():
+    req_file = _select_requirements_file(workspace)
+    if req_file is None:
         return {
             "executed": False,
             "passed": True,
             "vulnerabilities": [],
             "vulnerability_count": 0,
-            "summary": "No requirements.txt found.",
+            "summary": "No requirements file found.",
         }
     # pip-audit needs vulnerability DB or local cache; in offline --network=none container we try local cache
     cmd = [
@@ -388,7 +466,7 @@ def _run_pip_audit_in_docker(workspace: Path, settings: Any) -> Dict[str, Any]:
         "-v", f"{workspace.resolve()}:/workspace:ro",
         "-w", "/workspace",
         settings.SANDBOX_IMAGE,
-        "pip-audit", "-r", "requirements.txt", "--progress-spinner", "off",
+        "pip-audit", "-r", req_file.name, "--progress-spinner", "off",
     ]
     res = _exec_command(cmd, timeout=45)
     if res["exit_code"] == 0:
@@ -406,9 +484,18 @@ def _run_pip_audit_in_docker(workspace: Path, settings: Any) -> Dict[str, Any]:
 
 
 def _run_pytest_subprocess(workspace: Path, timeout: int) -> Dict[str, Any]:
-    cmd = [sys.executable, "-m", "pytest", "-v", "--tb=short"]
     env = os.environ.copy()
     env["PYTHONPATH"] = str(workspace)
+    for rel_script in _extract_ci_pre_test_scripts(workspace):
+        pre_res = _exec_command([sys.executable, rel_script], cwd=workspace, timeout=timeout, env=env)
+        if not pre_res["passed"]:
+            return {
+                "exit_code": pre_res["exit_code"],
+                "passed": False,
+                "output": f"[CI pre-test script failed: python {rel_script}]\n{pre_res['output']}"[:12000],
+                "timed_out": pre_res["timed_out"],
+            }
+    cmd = [sys.executable, "-m", "pytest", "-v", "--tb=short"]
     return _exec_command(cmd, cwd=workspace, timeout=timeout, env=env)
 
 

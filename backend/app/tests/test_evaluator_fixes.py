@@ -9,9 +9,12 @@ from app.config import get_settings
 from app.models.models import AuditLog, JobStatus, Repository, WorkflowFailure
 from app.services.approval_service import ApprovalError, process_human_decision
 from app.services.docker_validator import (
+    _extract_ci_pre_test_scripts,
     _parse_pytest_summary,
     _prepare_sandbox_wheelhouse,
+    _run_pip_audit_in_docker,
     _run_pytest_in_docker,
+    _run_pytest_subprocess,
     apply_unified_diff_to_dir,
     validate_patch_in_sandbox,
 )
@@ -119,6 +122,40 @@ def test_offline_wheelhouse_mounted_into_docker_pytest(tmp_path, monkeypatch):
     finally:
         monkeypatch.delenv("SANDBOX_WHEELHOUSE_DIR", raising=False)
         get_settings.cache_clear()
+
+
+def test_docker_validator_runs_ci_pre_test_scripts_safely(tmp_path):
+    (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "tests").mkdir()
+
+    (tmp_path / "scripts" / "build_data.py").write_text(
+        "from pathlib import Path\nPath('generated.txt').write_text('ready', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tests" / "test_generated.py").write_text(
+        "from pathlib import Path\ndef test_generated():\n    assert Path('generated.txt').read_text() == 'ready'\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".github" / "workflows" / "ci.yml").write_text(
+        "jobs:\n"
+        "  test:\n"
+        "    steps:\n"
+        "      - run: python scripts/build_data.py\n"
+        "      - run: python ../escape.py\n"
+        "      - run: python scripts/other.py && echo injected\n"
+        "      - run: python -m pytest tests/ -v\n",
+        encoding="utf-8",
+    )
+
+    assert _extract_ci_pre_test_scripts(tmp_path) == ["scripts/build_data.py"]
+    res = _run_pytest_subprocess(tmp_path, timeout=30)
+    assert res["passed"] is True, res["output"]
+
+    (tmp_path / "scripts" / "build_data.py").write_text("raise SystemExit(2)\n", encoding="utf-8")
+    failed_res = _run_pytest_subprocess(tmp_path, timeout=30)
+    assert failed_res["passed"] is False
+    assert "CI pre-test script failed: python scripts/build_data.py" in failed_res["output"]
 
 
 def test_control_plane_auth_enforced_when_token_configured(client, monkeypatch):
@@ -826,3 +863,69 @@ def test_sandbox_retry_merges_incremental_fix_on_patched_workspace(db_session, t
     assert failure.sandbox_result_json["passed"] is True
     assert failure.sandbox_result_json["health_comparison"]["after_pct"] == 100.0
     assert 'raise ValueError("Cannot divide by zero")' in (failure.patch_diff or "")
+
+
+def test_docker_validator_prefers_ci_requirements_when_present(tmp_path, monkeypatch):
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    (ws / "requirements-ci.txt").write_text("pytest==9.2.0\n", encoding="utf-8")
+    (ws / "requirements.txt").write_text("torch==2.6.0\n", encoding="utf-8")
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    (wheels / "pytest-9.2.0-py3-none-any.whl").write_bytes(b"fake")
+
+    monkeypatch.setenv("SANDBOX_WHEELHOUSE_DIR", str(wheels))
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        selected = _prepare_sandbox_wheelhouse(ws, tmp_path, settings)
+        assert selected == wheels
+
+        with patch("app.services.docker_validator._exec_command") as mock_exec:
+            mock_exec.return_value = {"exit_code": 0, "passed": True, "output": "", "timed_out": False}
+            _run_pytest_in_docker(ws, settings, wheelhouse_dir=selected)
+            pytest_cmd = mock_exec.call_args.args[0]
+            assert any("/workspace/requirements-ci.txt" in arg for arg in pytest_cmd)
+            assert all("/workspace/requirements.txt" not in arg for arg in pytest_cmd)
+
+            _run_pip_audit_in_docker(ws, settings)
+            audit_cmd = mock_exec.call_args.args[0]
+            assert "requirements-ci.txt" in audit_cmd
+            assert "requirements.txt" not in audit_cmd
+    finally:
+        monkeypatch.delenv("SANDBOX_WHEELHOUSE_DIR", raising=False)
+        get_settings.cache_clear()
+
+
+def test_docker_validator_runs_ci_pre_test_scripts_safely(tmp_path):
+    (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "tests").mkdir()
+
+    (tmp_path / "scripts" / "build_data.py").write_text(
+        "from pathlib import Path\nPath('generated.txt').write_text('ready', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tests" / "test_generated.py").write_text(
+        "from pathlib import Path\ndef test_generated():\n    assert Path('generated.txt').read_text() == 'ready'\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".github" / "workflows" / "ci.yml").write_text(
+        "jobs:\n"
+        "  test:\n"
+        "    steps:\n"
+        "      - run: python scripts/build_data.py\n"
+        "      - run: python ../escape.py\n"
+        "      - run: python scripts/other.py && echo injected\n"
+        "      - run: python -m pytest tests/ -v\n",
+        encoding="utf-8",
+    )
+
+    assert _extract_ci_pre_test_scripts(tmp_path) == ["scripts/build_data.py"]
+    res = _run_pytest_subprocess(tmp_path, timeout=30)
+    assert res["passed"] is True, res["output"]
+
+    (tmp_path / "scripts" / "build_data.py").write_text("raise SystemExit(2)\n", encoding="utf-8")
+    failed_res = _run_pytest_subprocess(tmp_path, timeout=30)
+    assert failed_res["passed"] is False
+    assert "CI pre-test script failed: python scripts/build_data.py" in failed_res["output"]

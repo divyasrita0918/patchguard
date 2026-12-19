@@ -160,3 +160,36 @@ def test_trailing_markdown_separator_stripped(tmp_path):
     result, report = prepare_patch(diff, tmp_path)
     assert report["valid"], report
     assert not result.endswith("---\n")
+
+
+def test_github_client_download_repo_archive_extracts_large_data_files(tmp_path):
+    import io
+    import zipfile
+    from unittest.mock import Mock
+    from app.services.github_client import GitHubClient
+
+    buf = io.BytesIO()
+    payload = b"x" * 2_500_000
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("org-proj-abc123/app.py", "def ok():\n    return True\n")
+        zf.writestr("org-proj-abc123/data/large_dataset.json", payload)
+
+    client = GitHubClient(token="ghp_testtoken12345678901234567890")
+    client._request = Mock(return_value=Mock(content=buf.getvalue()))
+
+    default_dir = tmp_path / "default_limits"
+    ok = client.download_repo_archive("org/proj", "abc123", default_dir)
+    assert ok is True
+    assert (default_dir / "app.py").exists()
+    assert (default_dir / "data" / "large_dataset.json").stat().st_size == len(payload)
+
+    capped_dir = tmp_path / "capped_limits"
+    ok_capped = client.download_repo_archive(
+        "org/proj",
+        "abc123",
+        capped_dir,
+        max_file_bytes=2_000_000,
+    )
+    assert ok_capped is True
+    assert (capped_dir / "app.py").exists()
+    assert not (capped_dir / "data" / "large_dataset.json").exists()
